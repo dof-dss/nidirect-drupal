@@ -323,6 +323,14 @@ class WorldpayNotificationController extends ControllerBase {
    */
   private function sendJsonToPrism($order_code, $prisoner_id, $visitor_id, $amount, $sequence_id) {
 
+    $prism_email = trim((string) getenv('PRISONER_PAYMENTS_PRISM_EMAIL'));
+    if ($prism_email === '' || in_array(strtolower($prism_email), ['0', 'false', 'disabled', 'off', 'no'], TRUE)) {
+      $this->logger->warning('Skipped Prism email notification for order @order because PRISONER_PAYMENTS_PRISM_EMAIL is disabled.', [
+        '@order' => $order_code,
+      ]);
+      return;
+    }
+
     $json_data = json_encode([
       "UNIQUE_TRANSACTION_ID" => $order_code,
       "INMATE_ID" => $prisoner_id,
@@ -337,7 +345,7 @@ class WorldpayNotificationController extends ControllerBase {
       \Drupal::service('plugin.manager.mail')->mail(
         'nidirect_prisons',
         'prisoner_payment_notification',
-        getenv('PRISONER_PAYMENTS_PRISM_EMAIL') ?: 'prisoner_payments@mailhog.local',
+        $prism_email,
         \Drupal::languageManager()->getDefaultLanguage()->getId(),
         ['subject' => 'PAYIN', 'body' => [$json_data]]
       );
