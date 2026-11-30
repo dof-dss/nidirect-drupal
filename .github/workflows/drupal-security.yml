@@ -91,6 +91,19 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/security-copilot-cli" --no-audit --no-fund --save-exact @github/copilot@1.0.117
           echo "$RUNNER_TEMP/security-copilot-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Validate Copilot CLI options and authentication without project context
+        run: php scripts/security/drupal_security.php diagnose --output "$RUNNER_TEMP/security"
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN || github.token }}
+          COPILOT_MODEL: ${{ vars.COPILOT_SECURITY_MODEL }}
+      - name: Preserve sanitized Copilot diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: copilot-diagnostics
+          path: ${{ runner.temp }}/security/copilot-diagnostics.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Draft the evidence-based vulnerability assessment
         run: php scripts/security/drupal_security.php analyse --output "$RUNNER_TEMP/security"
         env:

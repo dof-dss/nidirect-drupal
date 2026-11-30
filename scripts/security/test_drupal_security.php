@@ -123,6 +123,50 @@ $tests['simulation aligns core packages and rejects invalid baselines'] = static
         ['require' => ['drupal/core' => '^11.4.14']], $locked));
 };
 
+$tests['diagnostic smoke test excludes context and retains only safe status'] = static function (): void {
+    temporary(static function (string $directory): void {
+        $client = static function (string $prompt, array $options): string {
+            same('Reply with exactly SECURITY_SMOKE_OK. Do not use tools.', $prompt);
+            same(true, $options['diagnostic']);
+            same(1, $options['max_ai_credits']);
+            return 'SECURITY_SMOKE_OK';
+        };
+        $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-token', 'SECURITY_REVIEW_CONTEXT' => 'private-example'],
+            static fn() => $runner->diagnose($directory));
+        $status = file_get_contents($directory . '/copilot-diagnostics.json');
+        truth(str_contains($status, 'passed'));
+        truth(!str_contains($status, 'private-example'));
+        truth(!str_contains($status, 'test-token'));
+    });
+};
+
+$tests['diagnostic CLI validation fails before inference on unsupported options'] = static function (): void {
+    temporary(static function (string $directory): void {
+        $calls = 0;
+        $commands = static function (array $args, string $input, ?array $environment) use (&$calls): array {
+            $calls++;
+            same(['copilot', '--help'], $args);
+            same('', $input);
+            truth(!isset($environment['COPILOT_GITHUB_TOKEN']));
+            return ['code' => 0, 'stdout' => 'Usage: copilot', 'stderr' => ''];
+        };
+        $runner = new SecurityMaintenance(null, $commands, null, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-token'],
+            static fn() => rejects(static fn() => $runner->diagnose($directory)));
+        same(1, $calls);
+        $status = file_get_contents($directory . '/copilot-diagnostics.json');
+        truth(str_contains($status, 'required option'));
+        truth(!str_contains($status, 'test-token'));
+    });
+};
+
+$tests['diagnostic errors expose categories rather than raw messages'] = static function () use ($security): void {
+    same('authentication or permission rejected (heuristic; raw diagnostics suppressed)',
+        $security->diagnosticCategory('401 invalid token private-secret'));
+    same('unclassified error (raw diagnostics suppressed)', $security->diagnosticCategory('private-secret'));
+};
+
 $tests['unknown targets are rejected'] = static function () use ($security): void {
     rejects(static fn() => $security->targetsFor([['package' => 'drupal/unknown']], [], []));
 };

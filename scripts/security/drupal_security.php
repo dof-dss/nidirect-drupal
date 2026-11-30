@@ -736,10 +736,29 @@ final class SecurityMaintenance
             if ($options['model'] !== '') {
                 $args[] = '--model=' . $options['model'];
             }
+            if (!empty($options['diagnostic'])) {
+                $help = $this->runCommand(['copilot', '--help'], '', ['PATH' => getenv('PATH') ?: '',
+                    'HOME' => $home, 'COPILOT_HOME' => $home, 'COPILOT_AUTO_UPDATE' => 'false'], 30);
+                if ($help['code'] !== 0) {
+                    throw new \RuntimeException('Copilot CLI help validation failed');
+                }
+                $helpText = $help['stdout'] . $help['stderr'];
+                foreach ($args as $arg) {
+                    if (str_starts_with($arg, '--')) {
+                        $flag = explode('=', $arg, 2)[0];
+                        if (!str_contains($helpText, $flag)) {
+                            throw new \RuntimeException('Pinned Copilot CLI does not advertise required option: ' . $flag);
+                        }
+                    }
+                }
+            }
             // Piped stdin selects non-interactive mode and avoids OS argv limits.
             // Do not log stdout/stderr: either can contain private context.
             $result = $this->runCommand($args, $prompt, $environment, 240);
             if ($result['code'] !== 0) {
+                if (!empty($options['diagnostic'])) {
+                    throw new \RuntimeException('Copilot smoke test failed: ' . $this->diagnosticCategory($result['stdout'] . PHP_EOL . $result['stderr']));
+                }
                 throw new \RuntimeException('Copilot CLI analysis failed (exit ' . $result['code'] . '); no PR will be published');
             }
             return $result['stdout'];
@@ -758,6 +777,48 @@ final class SecurityMaintenance
                 }
             }
             rmdir($directory);
+        }
+    }
+
+    /** Only fixed categories escape diagnostics; never return raw CLI output. */
+    public function diagnosticCategory(string $message): string
+    {
+        foreach ([
+            'CLI argument rejected' => '/unknown option|unrecognized option|invalid argument|unknown argument/i',
+            'authentication or permission rejected' => '/unauthorized|forbidden|authentication|invalid token|401|403/i',
+            'Copilot entitlement or policy' => '/subscription|entitlement|not enabled|policy|license/i',
+            'usage or rate limit' => '/rate limit|quota|credits|429/i',
+            'model unavailable' => '/model.*(?:unavailable|not found|not supported|invalid)/i',
+            'network or service error' => '/ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|502|503|504/i',
+        ] as $category => $pattern) {
+            if (preg_match($pattern, $message)) {
+                return $category . ' (heuristic; raw diagnostics suppressed)';
+            }
+        }
+        return 'unclassified error (raw diagnostics suppressed)';
+    }
+
+    public function diagnose(string $output): void
+    {
+        // No repository evidence, advisory text, or private context enters this prompt.
+        $status = ['status' => 'failed', 'prompt' => 'fixed smoke test; no project evidence or private context'];
+        try {
+            if (!(getenv('COPILOT_GITHUB_TOKEN') ?: getenv('GH_TOKEN') ?: getenv('GITHUB_TOKEN'))) {
+                throw new \RuntimeException('No Copilot authentication token supplied');
+            }
+            $response = trim($this->requestCopilot('Reply with exactly SECURITY_SMOKE_OK. Do not use tools.', [
+                'model' => getenv('COPILOT_MODEL') ?: '', 'max_ai_credits' => 1, 'diagnostic' => true,
+            ]));
+            if ($response !== 'SECURITY_SMOKE_OK') {
+                throw new \RuntimeException('Copilot smoke test returned an unexpected response; raw output suppressed');
+            }
+            $status['status'] = 'passed';
+            $this->summary('Copilot CLI options and authenticated fixed-prompt smoke test passed.');
+        } catch (\Throwable $error) {
+            $status['reason'] = $error->getMessage();
+            throw $error;
+        } finally {
+            $this->writeJson("$output/copilot-diagnostics.json", $status);
         }
     }
 
@@ -877,8 +938,8 @@ final class SecurityMaintenance
 }
 
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
-    if ($argc !== 4 || !in_array($argv[1], ['prepare', 'analyse'], true) || $argv[2] !== '--output') {
-        fwrite(STDERR, "Usage: php scripts/security/drupal_security.php <prepare|analyse> --output <directory>\n");
+    if ($argc !== 4 || !in_array($argv[1], ['prepare', 'analyse', 'diagnose'], true) || $argv[2] !== '--output') {
+        fwrite(STDERR, "Usage: php scripts/security/drupal_security.php <prepare|analyse|diagnose> --output <directory>\n");
         exit(2);
     }
     $output = $argv[3];
