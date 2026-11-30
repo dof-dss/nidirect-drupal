@@ -730,7 +730,7 @@ final class SecurityMaintenance
                 '--silent', '--output-format=text', '--stream=off', '--no-ask-user',
                 '--no-auto-update', '--no-custom-instructions', '--disable-builtin-mcps',
                 '--disable-mcp-server=computer-use', '--disable-client-telemetry',
-                '--sync-session=off', '--no-color', '--no-banner',
+                '--sync-session=off', '--no-color',
                 '--deny-tool=shell', '--deny-tool=write', '--deny-tool=read', '--deny-tool=url',
                 '--max-ai-credits=' . $options['max_ai_credits']];
             if ($options['model'] !== '') {
