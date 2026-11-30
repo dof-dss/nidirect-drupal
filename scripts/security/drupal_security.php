@@ -784,10 +784,10 @@ final class SecurityMaintenance
     public function diagnosticCategory(string $message): string
     {
         foreach ([
-            'CLI argument rejected' => '/unknown option|unrecognized option|invalid argument|unknown argument/i',
+            'CLI argument rejected' => '/unknown option|unrecognized option|invalid argument|unknown argument|invalid value for --/i',
             'authentication or permission rejected' => '/unauthorized|forbidden|authentication|invalid token|401|403/i',
             'Copilot entitlement or policy' => '/subscription|entitlement|not enabled|policy|license/i',
-            'usage or rate limit' => '/rate limit|quota|credits|429/i',
+            'usage or rate limit' => '/rate limit|quota|insufficient credits|credits exhausted|429/i',
             'model unavailable' => '/model.*(?:unavailable|not found|not supported|invalid)/i',
             'network or service error' => '/ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|502|503|504/i',
         ] as $category => $pattern) {
@@ -807,7 +807,7 @@ final class SecurityMaintenance
                 throw new \RuntimeException('No Copilot authentication token supplied');
             }
             $response = trim($this->requestCopilot('Reply with exactly SECURITY_SMOKE_OK. Do not use tools.', [
-                'model' => getenv('COPILOT_MODEL') ?: '', 'max_ai_credits' => 1, 'diagnostic' => true,
+                'model' => getenv('COPILOT_MODEL') ?: '', 'max_ai_credits' => 30, 'diagnostic' => true,
             ]));
             if ($response !== 'SECURITY_SMOKE_OK') {
                 throw new \RuntimeException('Copilot smoke test returned an unexpected response; raw output suppressed');
@@ -854,9 +854,9 @@ final class SecurityMaintenance
             throw new \RuntimeException('Set COPILOT_GITHUB_TOKEN or GITHUB_TOKEN for Copilot analysis; nothing will be published without it');
         }
         $configuredBudget = getenv('COPILOT_MAX_AI_CREDITS');
-        $budget = $configuredBudget === false || $configuredBudget === '' ? '20' : $configuredBudget;
-        if (!preg_match('/^[1-9]\d*$/D', $budget) || (int) $budget > 1000) {
-            throw new \InvalidArgumentException('COPILOT_MAX_AI_CREDITS must be an integer from 1 to 1000');
+        $budget = $configuredBudget === false || $configuredBudget === '' ? '30' : $configuredBudget;
+        if (!preg_match('/^[1-9]\d*$/D', $budget) || (int) $budget < 30 || (int) $budget > 1000) {
+            throw new \InvalidArgumentException('COPILOT_MAX_AI_CREDITS must be an integer from 30 to 1000');
         }
         $evidence = $this->readJson("$output/evidence.json");
         $publicEvidence = [];

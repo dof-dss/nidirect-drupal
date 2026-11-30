@@ -128,7 +128,7 @@ $tests['diagnostic smoke test excludes context and retains only safe status'] = 
         $client = static function (string $prompt, array $options): string {
             same('Reply with exactly SECURITY_SMOKE_OK. Do not use tools.', $prompt);
             same(true, $options['diagnostic']);
-            same(1, $options['max_ai_credits']);
+            same(30, $options['max_ai_credits']);
             return 'SECURITY_SMOKE_OK';
         };
         $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
@@ -165,6 +165,11 @@ $tests['diagnostic errors expose categories rather than raw messages'] = static 
     same('authentication or permission rejected (heuristic; raw diagnostics suppressed)',
         $security->diagnosticCategory('401 invalid token private-secret'));
     same('unclassified error (raw diagnostics suppressed)', $security->diagnosticCategory('private-secret'));
+};
+
+$tests['CLI minimum-credit validation is not classified as quota exhaustion'] = static function () use ($security): void {
+    same('CLI argument rejected (heuristic; raw diagnostics suppressed)',
+        $security->diagnosticCategory('Invalid value for --max-ai-credits: "1". Use at least 30 AI credits.'));
 };
 
 $tests['unknown targets are rejected'] = static function () use ($security): void {
@@ -310,7 +315,7 @@ $tests['Copilot receives only allowlisted evidence and output is defanged'] = st
         environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MODEL' => null,
                      'COPILOT_MAX_AI_CREDITS' => null], static fn() => $runner->analyse($directory));
         same('', $options['model']);
-        same(20, $options['max_ai_credits']);
+        same(30, $options['max_ai_credits']);
         truth(!str_contains($sent, 'must-not-leave'));
         truth(!str_contains($sent, 'test-only-token'));
         truth(!str_contains($sent, '@/etc/passwd'), 'CLI attachment syntax must not survive into the prompt');
@@ -326,12 +331,12 @@ $tests['Copilot model and AI-credit options remain configurable'] = static funct
         analysisEvidence($directory);
         $client = static function (string $prompt, array $options): string {
             same('test-approved-model', $options['model']);
-            same(12, $options['max_ai_credits']);
+            same(40, $options['max_ai_credits']);
             return 'Evidence-based assessment.';
         };
         $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
         environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MODEL' => 'test-approved-model',
-                     'COPILOT_MAX_AI_CREDITS' => '12'], static fn() => $runner->analyse($directory));
+                     'COPILOT_MAX_AI_CREDITS' => '40'], static fn() => $runner->analyse($directory));
         truth(is_file($directory . '/pr-body.md'));
     });
 };
@@ -351,7 +356,7 @@ $tests['each supported GitHub token can authenticate analysis'] = static functio
 };
 
 $tests['invalid AI-credit budgets stop analysis before invocation'] = static function (): void {
-    foreach (['0', '-1', 'abc', '1.5', '1001'] as $value) {
+    foreach (['1', '20', '29', '0', '-1', 'abc', '1.5', '1001'] as $value) {
         temporary(static function (string $directory) use ($value): void {
             analysisEvidence($directory);
             $called = false;

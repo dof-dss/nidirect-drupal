@@ -109,7 +109,7 @@ jobs:
         env:
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN || github.token }}
           COPILOT_MODEL: ${{ vars.COPILOT_SECURITY_MODEL }}
-          COPILOT_MAX_AI_CREDITS: ${{ vars.COPILOT_MAX_AI_CREDITS || '20' }}
+          COPILOT_MAX_AI_CREDITS: ${{ vars.COPILOT_MAX_AI_CREDITS || '30' }}
           # Optional confidential, non-credential context; never committed to the PR.
           SECURITY_REVIEW_CONTEXT: ${{ secrets.SECURITY_REVIEW_CONTEXT }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
