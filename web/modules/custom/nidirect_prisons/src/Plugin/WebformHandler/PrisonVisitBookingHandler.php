@@ -94,11 +94,6 @@ class PrisonVisitBookingHandler extends WebformHandlerBase {
   protected $bookingReference = [];
 
   /**
-   * @var array
-   */
-  protected array $form = [];
-
-  /**
    * @var \Drupal\Core\Form\FormStateInterface
    */
   protected FormStateInterface $formState;
@@ -240,11 +235,24 @@ class PrisonVisitBookingHandler extends WebformHandlerBase {
    * {@inheritdoc}
    */
   public function alterForm(array &$form, FormStateInterface $form_state, WebformSubmissionInterface $webform_submission) {
-
-    $this->form = &$form;
     $this->formState = $form_state;
     $this->webformSubmission = $webform_submission;
-    $this->elements = WebformFormHelper::flattenElements($form);
+
+    try {
+      $this->elements = WebformFormHelper::flattenElements($form);
+      $this->alterBookingForm($form, $form_state, $webform_submission);
+    }
+    finally {
+      $this->elements = [];
+      unset($this->formState);
+      $this->webformSubmission = NULL;
+    }
+  }
+
+  /**
+   * Alters the booking form while the submission context is available.
+   */
+  private function alterBookingForm(array &$form, FormStateInterface $form_state, WebformSubmissionInterface $webform_submission): void {
 
     $page = $form_state->get('current_page');
     $page_trigger = $form_state->getTriggeringElement()['#value'] ?? NULL;
@@ -317,7 +325,7 @@ class PrisonVisitBookingHandler extends WebformHandlerBase {
     // existing booking data with checks performed to verify the booking can
     // be amended.
     $amend_booking_data = $form_state->get('amend_booking_data');
-    if ($amend_booking_data && !$this->alterFormForBookingAmendment($page, $page_trigger_is_previous)) {
+    if ($amend_booking_data && !$this->alterFormForBookingAmendment($form, $page, $page_trigger_is_previous)) {
       return;
     }
 
@@ -685,6 +693,8 @@ class PrisonVisitBookingHandler extends WebformHandlerBase {
   /**
    * Applies amendment alterations, returning FALSE if amendment is blocked.
    *
+   * @param array $form
+   *   The webform being altered.
    * @param string $page
    *   The current page being altered.
    * @param bool $page_trigger_is_previous
@@ -693,7 +703,7 @@ class PrisonVisitBookingHandler extends WebformHandlerBase {
    * @return bool
    *   TRUE if amendment is allowed, FALSE if amendment is blocked.
    */
-  private function alterFormForBookingAmendment(string $page, bool $page_trigger_is_previous): bool {
+  private function alterFormForBookingAmendment(array &$form, string $page, bool $page_trigger_is_previous): bool {
     $amend_booking_data = $this->formState->get('amend_booking_data');
     $setup_complete = $this->formState->get('amend_booking_setup_complete');
 
@@ -708,10 +718,10 @@ class PrisonVisitBookingHandler extends WebformHandlerBase {
     }
 
     if (!$this->bookingReference) {
-      $this->processVisitBookingReference($amend_booking_data['VISIT_ORDER_NO'], $this->form, $this->formState, $this->webformSubmission);
+      $this->processVisitBookingReference($amend_booking_data['VISIT_ORDER_NO'], $form, $this->formState, $this->webformSubmission);
       $this->setFormElementValue('prison_name', $this->bookingReference['prison_name'] ?? NULL);
       $this->setFormElementValue('visit_type', $this->bookingReference['visit_type'] ?? NULL);
-      $this->form['#attached']['drupalSettings']['prisonVisitBooking']['booking_ref'] = $this->bookingReference;
+      $form['#attached']['drupalSettings']['prisonVisitBooking']['booking_ref'] = $this->bookingReference;
     }
 
     if ($this->isBookingAmendmentExpired()) {
@@ -933,12 +943,25 @@ class PrisonVisitBookingHandler extends WebformHandlerBase {
    * {@inheritdoc}
    */
   public function validateForm(array &$form, FormStateInterface $form_state, WebformSubmissionInterface $webform_submission) {
-
-    $page = $form_state->get('current_page');
-    $this->form = &$form;
     $this->formState = $form_state;
     $this->webformSubmission = $webform_submission;
-    $this->elements = WebformFormHelper::flattenElements($form);
+
+    try {
+      $this->elements = WebformFormHelper::flattenElements($form);
+      $this->validateBookingForm($form, $form_state, $webform_submission);
+    }
+    finally {
+      $this->elements = [];
+      unset($this->formState);
+      $this->webformSubmission = NULL;
+    }
+  }
+
+  /**
+   * Validates the booking form while the submission context is available.
+   */
+  private function validateBookingForm(array &$form, FormStateInterface $form_state, WebformSubmissionInterface $webform_submission): void {
+    $page = $form_state->get('current_page');
 
     if ($this->isBookingAmendmentExpired()) {
       $form_state->setError($form, $this->t('The scheduled date and time for this visit have already passed, so amendments can no longer be made.'));
