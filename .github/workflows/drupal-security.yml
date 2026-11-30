@@ -5,6 +5,10 @@ on:
     - cron: '23 7 * * *' # 07:23 UTC; schedules can be delayed by GitHub.
   workflow_dispatch:
     inputs:
+      test_core_version:
+        description: "SIMULATION only: older core version (e.g. 11.4.13); publication disabled"
+        type: string
+        default: ""
       publish:
         description: Open/update a draft PR (otherwise save a preview artifact)
         type: boolean
@@ -48,6 +52,7 @@ jobs:
           # Optional read-only credentials for private Composer dependencies.
           COMPOSER_AUTH: ${{ secrets.SECURITY_COMPOSER_AUTH }}
           COMPOSER_NO_INTERACTION: '1'
+          SECURITY_TEST_CORE_VERSION: ${{ inputs.test_core_version || '' }}
       - name: Preserve evidence, including failures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -105,8 +110,9 @@ jobs:
   publish:
     needs: [prepare, analyse]
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.publish) ||
-      (github.event_name == 'schedule' && vars.SECURITY_PR_ENABLED == 'true')
+      inputs.test_core_version == '' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
+      (github.event_name == 'schedule' && vars.SECURITY_PR_ENABLED == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

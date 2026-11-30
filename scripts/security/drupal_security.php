@@ -489,12 +489,62 @@ final class SecurityMaintenance
         return false;
     }
 
+    /** Build a vulnerable lockfile only; never install or execute baseline code. */
+    public function simulationConstraints(string $version, array $manifest, array $locked): array
+    {
+        if (!preg_match('/^([0-9]+)\.([0-9]+)\.[0-9]+$/D', $version, $match)
+            || !isset($locked['drupal/core'])
+            || !str_starts_with($locked['drupal/core']['version'], "$match[1].$match[2].")) {
+            throw new \InvalidArgumentException('Simulation requires an exact stable core version on the current minor line');
+        }
+        loadComposerSemver();
+        if (!\Composer\Semver\Comparator::lessThan($version, $locked['drupal/core']['version'])) {
+            throw new \InvalidArgumentException('Simulation core version must be older than the locked version');
+        }
+        $targets = [];
+        foreach (['require', 'require-dev'] as $section) {
+            foreach ($manifest[$section] ?? [] as $name => $constraint) {
+                if ($name === 'drupal/core' || str_starts_with($name, 'drupal/core-')) {
+                    if (!\Composer\Semver\Semver::satisfies($version, $constraint)) {
+                        throw new \InvalidArgumentException("Simulation version violates manifest constraint: $name");
+                    }
+                    $targets[] = "$name:$version";
+                }
+            }
+        }
+        return $targets;
+    }
+
     public function prepare(string $output): void
     {
         $manifestBytes = $this->read('composer.json');
         $manifest = json_decode($manifestBytes, true, 512, JSON_THROW_ON_ERROR);
         $before = $this->packages($this->readJson('composer.lock'));
         $evidence = ['feeds' => [], 'feed_entries' => [], 'advisories' => [], 'changes' => [], 'checks' => []];
+        $simulationVersion = getenv('SECURITY_TEST_CORE_VERSION') ?: '';
+        if ($simulationVersion !== '') {
+            $targets = $this->simulationConstraints($simulationVersion, $manifest, $before);
+            $simulation = ['original_core' => $before['drupal/core']['version'], 'simulated_core' => $simulationVersion];
+            $this->writeJson("$output/simulation.json", $simulation);
+            $this->summary('## SIMULATION — publication disabled\n\nTesting core ' . $simulationVersion);
+            if (!copy('composer.lock', "$output/original-composer.lock")) {
+                throw new \RuntimeException('Could not retain original simulation baseline');
+            }
+            $result = $this->command(['composer', '--no-plugins', '--no-scripts', 'update', ...$targets,
+                '--with-all-dependencies', '--minimal-changes', '--no-install', '--no-audit',
+                '--no-security-blocking', '--no-interaction', '--no-progress'], $output, 'simulation-baseline');
+            if ($result['code'] !== 0 || $this->read('composer.json') !== $manifestBytes) {
+                throw new \RuntimeException('Simulation baseline resolution failed; see simulation-baseline.log');
+            }
+            $before = $this->packages($this->readJson('composer.lock'));
+            if ($before['drupal/core']['version'] !== $simulationVersion) {
+                throw new \RuntimeException('Simulation baseline did not resolve the requested core version');
+            }
+            if (!copy('composer.lock', "$output/simulated-composer.lock")) {
+                throw new \RuntimeException('Could not retain simulated lockfile');
+            }
+            $evidence['simulation'] = $simulation;
+        }
         $entriesByUrl = [];
         foreach (self::FEEDS as $url) {
             $entries = $this->parseFeed($this->fetchDrupal($url));
@@ -802,6 +852,11 @@ final class SecurityMaintenance
             . "test in a disposable environment before merging.\n\n"
             . 'Review all related dependency changes, patches and Drupal update hooks. '
             . "This workflow does not merge or deploy.\n";
+        if (!empty($evidence['simulation'])) {
+            $body = "# SIMULATION — not for publication\n\n"
+                . 'Original core: ' . $evidence['simulation']['original_core']
+                . '; simulated core: ' . $evidence['simulation']['simulated_core'] . ".\n\n" . $body;
+        }
         if (!empty($evidence['rss_requires_review'])) {
             $body .= "\n## Additional RSS review\n\n"
                 . 'The following advisories mention installed projects but lack a usable RSS version range '

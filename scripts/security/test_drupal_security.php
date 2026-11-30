@@ -110,6 +110,19 @@ $tests['core targets include only present core requirements'] = static function 
     ));
 };
 
+$tests['simulation aligns core packages and rejects invalid baselines'] = static function () use ($security): void {
+    $manifest = ['require' => ['drupal/core' => '^11.4', 'drupal/core-recommended' => '^11.4'],
+        'require-dev' => ['drupal/core-dev' => '^11.4']];
+    $locked = ['drupal/core' => ['version' => '11.4.14']];
+    same(['drupal/core:11.4.13', 'drupal/core-recommended:11.4.13', 'drupal/core-dev:11.4.13'],
+        $security->simulationConstraints('11.4.13', $manifest, $locked));
+    foreach (['11.4.14', '11.4.15', '11.3.22', '11.4.13-beta1', '--help'] as $version) {
+        rejects(static fn() => $security->simulationConstraints($version, $manifest, $locked));
+    }
+    rejects(static fn() => $security->simulationConstraints('11.4.13',
+        ['require' => ['drupal/core' => '^11.4.14']], $locked));
+};
+
 $tests['unknown targets are rejected'] = static function () use ($security): void {
     rejects(static fn() => $security->targetsFor([['package' => 'drupal/unknown']], [], []));
 };
