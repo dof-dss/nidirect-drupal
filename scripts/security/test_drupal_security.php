@@ -1,0 +1,509 @@
+<?php
+
+declare(strict_types=1);
+
+/** Offline regression checks for the decisions that gate PR publication. */
+require_once __DIR__ . '/drupal_security.php';
+
+use Nidirect\Security\SecurityMaintenance;
+
+function same(mixed $expected, mixed $actual): void
+{
+    if ($expected !== $actual) {
+        throw new RuntimeException('Expected ' . var_export($expected, true) . ', got ' . var_export($actual, true));
+    }
+}
+
+function truth(bool $condition, string $message = 'Condition was false'): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+function rejects(callable $operation, ?string $message = null): void
+{
+    try {
+        $operation();
+    } catch (Throwable $error) {
+        if ($message !== null && !str_contains($error->getMessage(), $message)) {
+            throw new RuntimeException('Unexpected exception: ' . $error->getMessage());
+        }
+        return;
+    }
+    throw new RuntimeException('Expected the operation to be rejected');
+}
+
+function package(string $version, string $reference = 'original'): array
+{
+    return ['version' => $version, 'source' => ['reference' => $reference]];
+}
+
+function temporary(callable $operation): void
+{
+    $directory = sys_get_temp_dir() . '/nidirect-security-test-' . bin2hex(random_bytes(8));
+    if (!mkdir($directory, 0700)) {
+        throw new RuntimeException('Could not create test directory');
+    }
+    $previous = getcwd();
+    try {
+        $operation($directory);
+    } finally {
+        chdir($previous);
+        // Only remove entries created within this runner's unique test directory.
+        $entries = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($entries as $entry) {
+            if ($entry->isDir() && !$entry->isLink()) {
+                rmdir($entry->getPathname());
+            } else {
+                unlink($entry->getPathname());
+            }
+        }
+        rmdir($directory);
+    }
+}
+
+function environment(array $values, callable $operation): void
+{
+    $previous = [];
+    foreach ($values as $name => $value) {
+        $previous[$name] = getenv($name);
+        putenv($value === null ? $name : $name . '=' . $value);
+    }
+    try {
+        $operation();
+    } finally {
+        foreach ($previous as $name => $value) {
+            putenv($value === false ? $name : $name . '=' . $value);
+        }
+    }
+}
+
+function feed(string $markup, string $title = 'Example advisory', string $url = 'https://www.drupal.org/sa-contrib-2026-001'): string
+{
+    return '<rss><channel><item><title>' . htmlspecialchars($title, ENT_XML1) . '</title><link>'
+        . htmlspecialchars($url, ENT_XML1) . '</link><description><![CDATA[' . $markup
+        . ']]></description></item></channel></rss>';
+}
+
+function fixtureProject(string $directory): void
+{
+    file_put_contents($directory . '/composer.json', '{"require":{"drupal/token":"^1"}}');
+    file_put_contents($directory . '/composer.lock', json_encode([
+        'packages' => [['name' => 'drupal/token', 'version' => '1.0.0']],
+    ], JSON_THROW_ON_ERROR));
+    mkdir($directory . '/artifacts');
+    chdir($directory);
+}
+
+$security = new SecurityMaintenance();
+$tests = [];
+
+$tests['core targets include only present core requirements'] = static function () use ($security): void {
+    same(['drupal/core', 'drupal/core-dev', 'drupal/core-recommended'], $security->targetsFor(
+        [['package' => 'drupal/core']], ['drupal/core' => []],
+        ['require' => ['drupal/core' => '^11.4', 'drupal/core-recommended' => '^11.4'],
+         'require-dev' => ['drupal/core-dev' => '^11.4']],
+    ));
+};
+
+$tests['unknown targets are rejected'] = static function () use ($security): void {
+    rejects(static fn() => $security->targetsFor([['package' => 'drupal/unknown']], [], []));
+};
+
+$tests['audit accepts empty and sparse advisory collections'] = static function () use ($security): void {
+    same([], $security->auditRecords(['advisories' => []]));
+    $records = $security->auditRecords(['advisories' => ['drupal/token' => [
+        3 => ['advisoryId' => 'PKSA-example', 'title' => 'Example'],
+    ]]]);
+    same('drupal/token', $records[0]['package']);
+    same('PKSA-example', $records[0]['advisoryId']);
+};
+
+$tests['invalid audit output is not considered clean'] = static function () use ($security): void {
+    foreach ([[], ['advisories' => null], ['advisories' => [['error' => 'bad']]]] as $data) {
+        rejects(static fn() => $security->auditRecords($data));
+    }
+};
+
+$tests['package names cannot inject Composer flags'] = static function () use ($security): void {
+    rejects(static fn() => $security->auditRecords(['advisories' => ['--ignore-platform-reqs' => []]]));
+};
+
+$tests['release policies preserve allowed release lines'] = static function () use ($security): void {
+    foreach ([
+        ['drupal/core', '11.4.1', '11.4.2', true],
+        ['drupal/core-recommended', '11.4.1', '11.5.0', false],
+        ['drupal/token', '1.0.0', '1.1.0', true],
+        ['drupal/token', '1.0.0', '2.0.0', false],
+        ['drupal/token', '1.0.0', '1.1.0-beta1', false],
+        ['drupal/token', 'dev-main', '1.0.0', false],
+    ] as [$name, $old, $new, $allowed]) {
+        $operation = static fn() => $security->enforceReleaseLines([$name => package($old)], [$name => package($new)]);
+        if ($allowed) {
+            $operation();
+        } else {
+            rejects($operation);
+        }
+    }
+};
+
+$tests['reference-only development updates are rejected'] = static function () use ($security): void {
+    rejects(static fn() => $security->enforceReleaseLines(
+        ['drupal/feeds' => package('3.x-dev', 'a')], ['drupal/feeds' => package('3.x-dev', 'b')],
+    ));
+};
+
+$tests['feeds identify installed projects'] = static function () use ($security): void {
+    $entries = $security->parseFeed(feed('<p>Project machine name: token</p>'));
+    same(['token'], $entries[0]['projects']);
+    same(['drupal/token'], $security->feedMatches($entries, ['drupal/token' => []])[0]['installed_packages']);
+    same([], $security->feedMatches($entries, ['drupal/other' => []]));
+};
+
+$tests['feeds identify core advisories'] = static function () use ($security): void {
+    $entries = $security->parseFeed(feed('<a href="/project/drupal">Drupal</a>',
+        'Drupal core - Example', 'https://www.drupal.org/sa-core-2026-001'));
+    truth(in_array('core', $entries[0]['projects'], true));
+};
+
+$tests['authoritative project excludes related project links'] = static function () use ($security): void {
+    $entries = $security->parseFeed(feed('<p>Project machine name: token</p><a href="/project/related">Related</a>'));
+    same(['token'], $entries[0]['projects']);
+};
+
+$tests['ambiguous project links never receive guessed ranges'] = static function () use ($security): void {
+    $entries = $security->parseFeed(feed('<a href="/project/token">Token</a><a href="/project/related">Related</a>'));
+    same([], $entries[0]['projects']);
+};
+
+$tests['named advisory fields provide exact ranges and severity'] = static function () use ($security): void {
+    $fields = $security->advisoryFields('<div class="field field-name-field-affected-versions">'
+        . '<div>Affected versions:&nbsp;</div><div><div>&lt;2.0.15 || &gt;=3.0.0 &lt;3.0.1</div></div></div>'
+        . '<div class="field-name-field-sa-criticality"><div>Security risk:</div>'
+        . '<div><strong>Moderately critical</strong> 12/25</div></div>');
+    same('<2.0.15 || >=3.0.0 <3.0.1', $fields['affectedVersions']);
+    same('Moderately critical 12/25', $fields['severity']);
+};
+
+$tests['Composer Semver matches real version ranges offline'] = static function () use ($security): void {
+    temporary(static function (string $directory) use ($security): void {
+        $entry = ['url' => 'https://www.drupal.org/sa-contrib-2026-001',
+                  'installed_packages' => ['drupal/token'], 'affectedVersions' => '<2.0.15 || >=3.0.0 <3.0.1'];
+        foreach (['2.0.14' => true, '2.0.15' => false, '3.0.0' => true, '3.0.1' => false] as $version => $affected) {
+            $results = $security->checkFeedRanges([$entry], ['drupal/token' => package($version)], $directory, 'test-rss');
+            same($affected, $results[0]['affected']);
+        }
+    });
+};
+
+$tests['invalid RSS and XML entities are rejected'] = static function () use ($security): void {
+    foreach (['<rss><channel/></rss>', '<html>Maintenance</html>', '<!DOCTYPE rss><rss/>',
+              '<rss><channel><item><link>https://evil.example/</link></item></channel></rss>'] as $xml) {
+        rejects(static fn() => $security->parseFeed($xml));
+    }
+};
+
+$tests['Drupal URL allowlist rejects unsafe URLs'] = static function () use ($security): void {
+    foreach (['http://www.drupal.org/a', 'https://www.drupal.org.evil.example/a',
+              'https://user:pass@www.drupal.org/a', 'https://www.drupal.org:8443/a'] as $url) {
+        rejects(static fn() => $security->checkDrupalUrl($url));
+    }
+};
+
+$tests['Composer credentials are redacted from retained logs'] = static function () use ($security): void {
+    environment(['COMPOSER_AUTH' => '{"github-oauth":{"github.com":"test-token-value"}}'], static function () use ($security): void {
+        $value = $security->redactLog('test-token-value https://user:password@example.com/path');
+        truth(!str_contains($value, 'test-token-value'));
+        truth(!str_contains($value, 'password'));
+    });
+};
+
+$tests['missing GitHub tokens stop analysis'] = static function () use ($security): void {
+    temporary(static function (string $directory) use ($security): void {
+        environment(['COPILOT_GITHUB_TOKEN' => null, 'GH_TOKEN' => null, 'GITHUB_TOKEN' => null],
+            static function () use ($security, $directory): void {
+                rejects(static fn() => $security->analyse($directory));
+                truth(!is_file($directory . '/pr-body.md'));
+            });
+    });
+};
+
+function analysisEvidence(string $directory): void
+{
+    $evidence = ['advisories' => [['title' => 'Untrusted @/etc/passwd reference']], 'changes' => [],
+        'checks' => ['install: passed'], 'remaining_advisories' => [], 'drupal_advisory_text' => [],
+        'feeds' => [], 'feed_entries' => [], 'private_inventory' => 'must-not-leave'];
+    file_put_contents($directory . '/evidence.json', json_encode($evidence, JSON_THROW_ON_ERROR));
+}
+
+$tests['Copilot receives only allowlisted evidence and output is defanged'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $sent = $options = null;
+        $client = static function (string $prompt, array $configuration) use (&$sent, &$options): string {
+            $sent = $prompt;
+            $options = $configuration;
+            return '<script> @team';
+        };
+        $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MODEL' => null,
+                     'COPILOT_MAX_AI_CREDITS' => null], static fn() => $runner->analyse($directory));
+        same('', $options['model']);
+        same(20, $options['max_ai_credits']);
+        truth(!str_contains($sent, 'must-not-leave'));
+        truth(!str_contains($sent, 'test-only-token'));
+        truth(!str_contains($sent, '@/etc/passwd'), 'CLI attachment syntax must not survive into the prompt');
+        truth(str_contains($sent, '\u0040/etc/passwd'), 'Escaped JSON must preserve the advisory text');
+        $body = file_get_contents($directory . '/pr-body.md');
+        truth(str_contains($body, '&lt;script&gt;'));
+        truth(!str_contains($body, '@team'));
+    });
+};
+
+$tests['Copilot model and AI-credit options remain configurable'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $client = static function (string $prompt, array $options): string {
+            same('test-approved-model', $options['model']);
+            same(12, $options['max_ai_credits']);
+            return 'Evidence-based assessment.';
+        };
+        $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MODEL' => 'test-approved-model',
+                     'COPILOT_MAX_AI_CREDITS' => '12'], static fn() => $runner->analyse($directory));
+        truth(is_file($directory . '/pr-body.md'));
+    });
+};
+
+$tests['each supported GitHub token can authenticate analysis'] = static function (): void {
+    foreach (['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'] as $name) {
+        temporary(static function (string $directory) use ($name): void {
+            analysisEvidence($directory);
+            $runner = new SecurityMaintenance(null, null,
+                static fn(string $prompt, array $options): string => 'Assessment.', static function (string $message): void {});
+            environment(['COPILOT_GITHUB_TOKEN' => null, 'GH_TOKEN' => null, 'GITHUB_TOKEN' => null,
+                         $name => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null],
+                static fn() => $runner->analyse($directory));
+            truth(is_file($directory . '/pr-body.md'));
+        });
+    }
+};
+
+$tests['invalid AI-credit budgets stop analysis before invocation'] = static function (): void {
+    foreach (['0', '-1', 'abc', '1.5', '1001'] as $value) {
+        temporary(static function (string $directory) use ($value): void {
+            analysisEvidence($directory);
+            $called = false;
+            $client = static function (string $prompt, array $options) use (&$called): string {
+                $called = true;
+                return 'Must not be called.';
+            };
+            $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
+            environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => $value],
+                static fn() => rejects(static fn() => $runner->analyse($directory)));
+            same(false, $called);
+            truth(!is_file($directory . '/pr-body.md'));
+        });
+    }
+};
+
+$tests['empty Copilot output never produces a PR description'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $runner = new SecurityMaintenance(null, null,
+            static fn(string $prompt, array $options): string => " \n\t", static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null],
+            static fn() => rejects(static fn() => $runner->analyse($directory)));
+        truth(!is_file($directory . '/pr-body.md'));
+    });
+};
+
+$tests['failed Copilot CLI never produces a PR description'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $called = false;
+        $commands = static function (array $args, string $input = '', ?array $environment = null) use (&$called): array {
+            $called = true;
+            same('copilot', $args[0]);
+            truth($input !== '', 'Evidence must arrive through standard input');
+            truth(!in_array($input, $args, true), 'Evidence must not be passed as a large command argument');
+            truth(isset($environment['COPILOT_HOME']), 'Copilot must use an isolated configuration directory');
+            return ['code' => 1, 'stdout' => 'Partial assessment must not be published', 'stderr' => 'private failure'];
+        };
+        $runner = new SecurityMaintenance(null, $commands, null, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null],
+            static fn() => rejects(static fn() => $runner->analyse($directory)));
+        truth($called, 'Expected the bounded CLI invocation');
+        truth(!is_file($directory . '/pr-body.md'));
+    });
+};
+
+$tests['private context reaches Copilot without being retained in evidence or echoed into the PR'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $before = file_get_contents($directory . '/evidence.json');
+        $context = "Internal-host-9e47 is behind private routing.\nFeature-setting-f3a2 is enabled.";
+        $client = static function (string $prompt, array $options) use ($context): string {
+            truth(str_contains($prompt, '"private_context"'));
+            truth(str_contains($prompt, 'Internal-host-9e47 is behind private routing.'));
+            return "General risk implications inferred from supplied context.\n" . $context;
+        };
+        $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null,
+                     'SECURITY_REVIEW_CONTEXT' => $context], static fn() => $runner->analyse($directory));
+        same($before, file_get_contents($directory . '/evidence.json'));
+        $body = file_get_contents($directory . '/pr-body.md');
+        truth(!str_contains($body, 'Internal-host-9e47'));
+        truth(!str_contains($body, 'Feature-setting-f3a2'));
+        truth(str_contains($body, '[REDACTED]'));
+    });
+};
+
+$tests['CLI permissions and ephemeral configuration contain private diagnostics'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $home = null;
+        $context = 'private-context-e7b9';
+        $commands = static function (array $args, string $input, ?array $environment) use (&$home, $context): array {
+            foreach (['--agent=security-assessor', '--no-custom-instructions', '--disable-builtin-mcps',
+                      '--sync-session=off', '--deny-tool=shell', '--deny-tool=write',
+                      '--deny-tool=read', '--deny-tool=url'] as $flag) {
+                truth(in_array($flag, $args, true), 'Missing bounded CLI option: ' . $flag);
+            }
+            truth(!isset($environment['SECURITY_REVIEW_CONTEXT']));
+            $home = $environment['COPILOT_HOME'];
+            truth(str_contains(file_get_contents($home . '/agents/security-assessor.agent.md'), 'tools: []'));
+            truth(str_contains($input, $context));
+            return ['code' => 1, 'stdout' => $context, 'stderr' => $context];
+        };
+        $runner = new SecurityMaintenance(null, $commands, null, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null,
+                     'SECURITY_REVIEW_CONTEXT' => $context],
+            static fn() => rejects(static fn() => $runner->analyse($directory)));
+        truth($home !== null);
+        truth(!file_exists($home), 'Copilot ephemeral session files must be removed after failure');
+        same(['evidence.json'], array_values(array_diff(scandir($directory), ['.', '..'])));
+        truth(!str_contains(file_get_contents($directory . '/evidence.json'), $context));
+    });
+};
+
+$tests['JSON context values are redacted if echoed into an assessment'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $context = '{"internal_host":"node-private-4711","configuration":"Setting-private-9862"}';
+        $runner = new SecurityMaintenance(null, null,
+            static fn(string $prompt, array $options): string => 'node-private-4711 and Setting-private-9862',
+            static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null,
+                     'SECURITY_REVIEW_CONTEXT' => $context], static fn() => $runner->analyse($directory));
+        $body = file_get_contents($directory . '/pr-body.md');
+        truth(!str_contains($body, 'node-private-4711'));
+        truth(!str_contains($body, 'Setting-private-9862'));
+    });
+};
+
+$tests['feed failure prevents audit or dependency resolution'] = static function (): void {
+    temporary(static function (string $directory): void {
+        fixtureProject($directory);
+        $commands = 0;
+        $runner = new SecurityMaintenance(
+            static function (string $url): string { throw new RuntimeException('offline'); },
+            static function (array $args) use (&$commands): array {
+                $commands++;
+                throw new RuntimeException('Unexpected command');
+            },
+        );
+        rejects(static fn() => $runner->prepare($directory . '/artifacts'), 'offline');
+        same(0, $commands);
+    });
+};
+
+$tests['RSS signals without ranges remain visible for review'] = static function (): void {
+    temporary(static function (string $directory): void {
+        fixtureProject($directory);
+        $summaries = [];
+        $runner = new SecurityMaintenance(
+            static fn(string $url): string => feed('<p>Project machine name: token</p>'),
+            static fn(array $args): array => ['code' => 0, 'stdout' => '{"advisories":[]}', 'stderr' => ''],
+            null,
+            static function (string $message) use (&$summaries): void { $summaries[] = $message; },
+        );
+        $runner->prepare($directory . '/artifacts');
+        $evidence = json_decode(file_get_contents($directory . '/artifacts/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
+        same(1, count($evidence['rss_requires_review']));
+        truth(str_contains(implode('\n', $summaries), 'version-range review'));
+    });
+};
+
+$tests['RSS-only vulnerabilities drive updates and are rechecked'] = static function (): void {
+    temporary(static function (string $directory): void {
+        fixtureProject($directory);
+        $updated = false;
+        $commands = static function (array $args) use ($directory, &$updated): array {
+            if (in_array('update', $args, true)) {
+                truth(in_array('drupal/token', $args, true));
+                truth(!in_array('--ignore-platform-reqs', $args, true));
+                file_put_contents($directory . '/composer.lock', json_encode([
+                    'packages' => [['name' => 'drupal/token', 'version' => '1.0.1']],
+                ], JSON_THROW_ON_ERROR));
+                $updated = true;
+            }
+            $stdout = in_array('audit', $args, true) ? '{"advisories":[]}' : '';
+            if (($args[0] ?? '') === 'git') {
+                $stdout = "composer.lock\0";
+            }
+            return ['code' => 0, 'stdout' => $stdout, 'stderr' => ''];
+        };
+        $runner = new SecurityMaintenance(
+            static fn(string $url): string => feed('<p>Project machine name: token</p>'
+                . '<div class="field-name-field-affected-versions"><div>Affected versions:</div>'
+                . '<div>&lt;1.0.1</div></div>'),
+            $commands, null, static function (string $message): void {},
+        );
+        environment(['GITHUB_OUTPUT' => $directory . '/outputs'], static fn() => $runner->prepare($directory . '/artifacts'));
+        truth($updated);
+        $evidence = json_decode(file_get_contents($directory . '/artifacts/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
+        same('SA-CONTRIB-2026-001', $evidence['advisories'][0]['advisoryId']);
+        same('1.0.1', $evidence['changes'][0]['after']);
+        same(false, $evidence['rss_after'][0]['affected']);
+        truth(str_contains(file_get_contents($directory . '/outputs'), 'changed=true'));
+        truth(is_file($directory . '/artifacts/composer.lock'));
+    });
+};
+
+$tests['subprocesses preserve exit codes and drain both output streams'] = static function (): void {
+    $method = new ReflectionMethod(SecurityMaintenance::class, 'runCommand');
+    $result = $method->invoke(new SecurityMaintenance(), [PHP_BINARY, '-r',
+        'fwrite(STDOUT, str_repeat("a", 100000)); fwrite(STDERR, str_repeat("b", 100000)); exit(7);']);
+    same(7, $result['code']);
+    same(str_repeat('a', 100000), $result['stdout']);
+    same(str_repeat('b', 100000), $result['stderr']);
+};
+
+$tests['subprocess input over 128 KiB is streamed without shell or argv expansion'] = static function (): void {
+    $input = str_repeat('bounded evidence @/does-not-exist; ', 6000);
+    truth(strlen($input) > 131072);
+    $method = new ReflectionMethod(SecurityMaintenance::class, 'runCommand');
+    $result = $method->invoke(new SecurityMaintenance(), [PHP_BINARY, '-r',
+        '$input = stream_get_contents(STDIN); fwrite(STDOUT, $input); fwrite(STDERR, "complete");'], $input);
+    same(0, $result['code']);
+    same($input, $result['stdout']);
+    same('complete', $result['stderr']);
+};
+
+$failures = 0;
+foreach ($tests as $name => $test) {
+    try {
+        $test();
+        echo 'PASS ' . $name . PHP_EOL;
+    } catch (Throwable $error) {
+        $failures++;
+        fwrite(STDERR, 'FAIL ' . $name . ': ' . $error->getMessage() . PHP_EOL);
+    }
+}
+echo count($tests) . ' tests, ' . $failures . ' failures' . PHP_EOL;
+exit($failures === 0 ? 0 : 1);

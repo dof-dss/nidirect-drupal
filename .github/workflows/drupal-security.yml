@@ -1,0 +1,142 @@
+name: Drupal security updates
+
+on:
+  schedule:
+    - cron: '23 7 * * *' # 07:23 UTC; schedules can be delayed by GitHub.
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Open/update a draft PR (otherwise save a preview artifact)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drupal-security
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'workflow_dispatch' || vars.SECURITY_UPDATES_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      changed: ${{ steps.prepare.outputs.changed }}
+      base: ${{ steps.base.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.3'
+          extensions: curl, dom, simplexml, gd, intl, mbstring, pdo_mysql, zip, bcmath
+          tools: composer:2.9
+          coverage: none
+      - name: Check the automation's decision logic
+        run: php scripts/security/test_drupal_security.php
+      - name: Review feeds and resolve affected dependencies
+        id: prepare
+        run: php scripts/security/drupal_security.php prepare --output "$RUNNER_TEMP/security"
+        env:
+          # Optional read-only credentials for private Composer dependencies.
+          COMPOSER_AUTH: ${{ secrets.SECURITY_COMPOSER_AUTH }}
+          COMPOSER_NO_INTERACTION: '1'
+      - name: Preserve evidence, including failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-evidence
+          path: ${{ runner.temp }}/security/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  analyse:
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      copilot-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-evidence
+          path: ${{ runner.temp }}/security
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.3'
+          extensions: curl, mbstring
+          coverage: none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Install the pinned Copilot CLI in runner temporary storage
+        run: |
+          npm install --prefix "$RUNNER_TEMP/security-copilot-cli" --no-audit --no-fund --save-exact @github/copilot@1.0.117
+          echo "$RUNNER_TEMP/security-copilot-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Draft the evidence-based vulnerability assessment
+        run: php scripts/security/drupal_security.php analyse --output "$RUNNER_TEMP/security"
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN || github.token }}
+          COPILOT_MODEL: ${{ vars.COPILOT_SECURITY_MODEL }}
+          COPILOT_MAX_AI_CREDITS: ${{ vars.COPILOT_MAX_AI_CREDITS || '20' }}
+          # Optional confidential, non-credential context; never committed to the PR.
+          SECURITY_REVIEW_CONTEXT: ${{ secrets.SECURITY_REVIEW_CONTEXT }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-pr
+          path: |
+            ${{ runner.temp }}/security/composer.lock
+            ${{ runner.temp }}/security/pr-body.md
+          retention-days: 14
+
+  publish:
+    needs: [prepare, analyse]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.publish) ||
+      (github.event_name == 'schedule' && vars.SECURITY_PR_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Refuse publication if the base changed during analysis
+        env:
+          EXPECTED_BASE: ${{ needs.prepare.outputs.base }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_BASE"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-pr
+          path: ${{ runner.temp }}/security-pr
+      - name: Apply only the prepared lockfile
+        run: cp "$RUNNER_TEMP/security-pr/composer.lock" composer.lock
+      - name: Open or refresh the automation's draft PR
+        uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7
+        with:
+          # A fine-grained PAT is optional; see scripts/security/README.md.
+          token: ${{ secrets.SECURITY_PR_TOKEN || github.token }}
+          branch: automation/drupal-security
+          base: ${{ github.event.repository.default_branch }}
+          title: 'Security: update vulnerable Composer dependencies'
+          commit-message: 'Update vulnerable Composer dependencies'
+          body-path: ${{ runner.temp }}/security-pr/pr-body.md
+          draft: always-true
+          add-paths: composer.lock
+          delete-branch: false
