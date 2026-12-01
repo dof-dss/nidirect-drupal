@@ -172,6 +172,57 @@ $tests['CLI minimum-credit validation is not classified as quota exhaustion'] = 
         $security->diagnosticCategory('Invalid value for --max-ai-credits: "1". Use at least 30 AI credits.'));
 };
 
+$tests['package simulation parses maps and rejects malformed input or conflicting core'] = static function () use ($security): void {
+    same(['drupal/webform' => '6.3.0'], $security->simulationVersions('{"drupal/webform":"6.3.0"}'));
+    same(['drupal/core' => '11.4.13'], $security->simulationVersions('', '11.4.13'));
+    same([], $security->simulationVersions('{}'));
+    foreach (['[]', 'null', '"version"', '{broken'] as $json) {
+        rejects(static fn() => $security->simulationVersions($json));
+    }
+    rejects(static fn() => $security->simulationVersions('{"drupal/core":"11.4.12"}', '11.4.13'));
+};
+
+$tests['package simulation supports combined core and contrib and rejects unsafe targets'] = static function () use ($security): void {
+    $manifest = ['require' => ['drupal/core' => '^11.4', 'drupal/core-recommended' => '^11.4', 'drupal/webform' => '^6.3']];
+    $locked = ['drupal/core' => package('11.4.14'), 'drupal/webform' => package('6.3.1')];
+    same(['drupal/core:11.4.13', 'drupal/core-recommended:11.4.13', 'drupal/webform:6.3.0'],
+        $security->packageSimulationConstraints(['drupal/core' => '11.4.13', 'drupal/webform' => '6.3.0'], $manifest, $locked));
+    foreach ([['drupal/absent' => '1.0.0'], ['--help' => '1.0.0'], ['drupal/core-dev' => '11.4.13'],
+              ['drupal/webform' => '6.3.1'], ['drupal/webform' => '6.3.2'], ['drupal/webform' => '6.2.0'],
+              ['drupal/webform' => '6.3.0-beta1'], ['drupal/webform' => ['6.3.0']]] as $versions) {
+        rejects(static fn() => $security->packageSimulationConstraints($versions, $manifest, $locked));
+    }
+};
+
+$tests['contrib simulation preserves baselines without installing vulnerable code'] = static function (): void {
+    temporary(static function (string $directory): void {
+        fixtureProject($directory);
+        $lock = ['packages' => [['name' => 'drupal/token', 'version' => '1.2.0']]];
+        file_put_contents('composer.lock', json_encode($lock));
+        $manifest = file_get_contents('composer.json');
+        $commands = static function (array $args) use ($lock): array {
+            truth(!in_array('install', $args, true));
+            if (in_array('update', $args, true)) {
+                foreach (['drupal/token:1.1.0', '--no-plugins', '--no-scripts', '--no-install', '--no-security-blocking'] as $flag) {
+                    truth(in_array($flag, $args, true));
+                }
+                $lock['packages'][0]['version'] = '1.1.0';
+                file_put_contents('composer.lock', json_encode($lock));
+            }
+            return ['code' => 0, 'stdout' => '{"advisories":[]}', 'stderr' => ''];
+        };
+        $runner = new SecurityMaintenance(static fn(string $url): string => feed('<p>Project machine name: absent</p>'),
+            $commands, null, static function (string $message): void {});
+        environment(['SECURITY_TEST_PACKAGE_VERSIONS' => '{"drupal/token":"1.1.0"}', 'SECURITY_TEST_CORE_VERSION' => null],
+            static fn() => $runner->prepare($directory . '/artifacts'));
+        same($manifest, file_get_contents('composer.json'));
+        $evidence = json_decode(file_get_contents($directory . '/artifacts/evidence.json'), true);
+        same(['original' => '1.2.0', 'simulated' => '1.1.0'], $evidence['simulation']['packages']['drupal/token']);
+        truth(is_file($directory . '/artifacts/original-composer.lock'));
+        truth(is_file($directory . '/artifacts/simulated-composer.lock'));
+    });
+};
+
 $tests['unknown targets are rejected'] = static function () use ($security): void {
     rejects(static fn() => $security->targetsFor([['package' => 'drupal/unknown']], [], []));
 };

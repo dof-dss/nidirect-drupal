@@ -5,8 +5,12 @@ on:
     - cron: '23 7 * * *' # 07:23 UTC; schedules can be delayed by GitHub.
   workflow_dispatch:
     inputs:
+      test_package_versions:
+        description: 'SIMULATION only: JSON package versions, e.g. {"drupal/core":"11.4.13"}; publication disabled'
+        type: string
+        default: ""
       test_core_version:
-        description: "SIMULATION only: older core version (e.g. 11.4.13); publication disabled"
+        description: "Legacy core-only simulation; prefer test_package_versions"
         type: string
         default: ""
       publish:
@@ -53,6 +57,7 @@ jobs:
           COMPOSER_AUTH: ${{ secrets.SECURITY_COMPOSER_AUTH }}
           COMPOSER_NO_INTERACTION: '1'
           SECURITY_TEST_CORE_VERSION: ${{ inputs.test_core_version || '' }}
+          SECURITY_TEST_PACKAGE_VERSIONS: ${{ inputs.test_package_versions || '' }}
       - name: Preserve evidence, including failures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -123,7 +128,7 @@ jobs:
   publish:
     needs: [prepare, analyse]
     if: >-
-      inputs.test_core_version == '' &&
+      inputs.test_core_version == '' && inputs.test_package_versions == '' &&
       ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
       (github.event_name == 'schedule' && vars.SECURITY_PR_ENABLED == 'true'))
     runs-on: ubuntu-24.04

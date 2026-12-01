@@ -489,30 +489,69 @@ final class SecurityMaintenance
         return false;
     }
 
-    /** Build a vulnerable lockfile only; never install or execute baseline code. */
+    /** Retain the original core-only interface for existing callers. */
     public function simulationConstraints(string $version, array $manifest, array $locked): array
     {
-        if (!preg_match('/^([0-9]+)\.([0-9]+)\.[0-9]+$/D', $version, $match)
-            || !isset($locked['drupal/core'])
-            || !str_starts_with($locked['drupal/core']['version'], "$match[1].$match[2].")) {
-            throw new \InvalidArgumentException('Simulation requires an exact stable core version on the current minor line');
+        return $this->packageSimulationConstraints(['drupal/core' => $version], $manifest, $locked);
+    }
+
+    public function simulationVersions(string $json, string $coreVersion = ''): array
+    {
+        if (strlen($json) > 10000) {
+            throw new \InvalidArgumentException('Simulation package input exceeds 10000 bytes');
         }
+        $object = $json === '' ? new \stdClass() : json_decode($json, false, 32, JSON_THROW_ON_ERROR);
+        if (!$object instanceof \stdClass) {
+            throw new \InvalidArgumentException('Simulation versions must be a JSON object of package names to versions');
+        }
+        $versions = (array) $object;
+        if ($coreVersion !== '') {
+            if (isset($versions['drupal/core']) && $versions['drupal/core'] !== $coreVersion) {
+                throw new \InvalidArgumentException('Conflicting core versions in simulation inputs');
+            }
+            $versions['drupal/core'] = $coreVersion;
+        }
+        if (count($versions) > 20) {
+            throw new \InvalidArgumentException('Simulation supports at most 20 packages');
+        }
+        return $versions;
+    }
+
+    /** Resolve exact older releases without changing the manifest or installing baseline code. */
+    public function packageSimulationConstraints(array $versions, array $manifest, array $locked): array
+    {
         loadComposerSemver();
-        if (!\Composer\Semver\Comparator::lessThan($version, $locked['drupal/core']['version'])) {
-            throw new \InvalidArgumentException('Simulation core version must be older than the locked version');
-        }
+        $requirements = array_merge($manifest['require'] ?? [], $manifest['require-dev'] ?? []);
         $targets = [];
-        foreach (['require', 'require-dev'] as $section) {
-            foreach ($manifest[$section] ?? [] as $name => $constraint) {
-                if ($name === 'drupal/core' || str_starts_with($name, 'drupal/core-')) {
-                    if (!\Composer\Semver\Semver::satisfies($version, $constraint)) {
-                        throw new \InvalidArgumentException("Simulation version violates manifest constraint: $name");
+        foreach ($versions as $name => $version) {
+            if (!preg_match('~^drupal/[a-z0-9_]+$~D', (string) $name)
+                || !isset($locked[$name]) || !is_string($version)
+                || !preg_match('/^([0-9]+)\.([0-9]+)\.[0-9]+$/D', $version, $match)) {
+                throw new \InvalidArgumentException('Simulation requires installed drupal/package names and exact stable x.y.z versions; use drupal/core for core');
+            }
+            if (!\Composer\Semver\Comparator::lessThan($version, $locked[$name]['version'])) {
+                throw new \InvalidArgumentException("Simulation version must be older than the locked version: $name");
+            }
+            $names = [$name];
+            if ($name === 'drupal/core') {
+                if (!str_starts_with($locked[$name]['version'], "$match[1].$match[2].")) {
+                    throw new \InvalidArgumentException('Core simulation must remain on the current minor line');
+                }
+                foreach (array_keys($requirements) as $required) {
+                    if (str_starts_with($required, 'drupal/core-')) {
+                        $names[] = $required;
                     }
-                    $targets[] = "$name:$version";
                 }
             }
+            foreach ($names as $target) {
+                if (isset($requirements[$target])
+                    && !\Composer\Semver\Semver::satisfies($version, $requirements[$target])) {
+                    throw new \InvalidArgumentException("Simulation version violates manifest constraint: $target");
+                }
+                $targets[$target] = "$target:$version";
+            }
         }
-        return $targets;
+        return array_values($targets);
     }
 
     public function prepare(string $output): void
@@ -521,12 +560,16 @@ final class SecurityMaintenance
         $manifest = json_decode($manifestBytes, true, 512, JSON_THROW_ON_ERROR);
         $before = $this->packages($this->readJson('composer.lock'));
         $evidence = ['feeds' => [], 'feed_entries' => [], 'advisories' => [], 'changes' => [], 'checks' => []];
-        $simulationVersion = getenv('SECURITY_TEST_CORE_VERSION') ?: '';
-        if ($simulationVersion !== '') {
-            $targets = $this->simulationConstraints($simulationVersion, $manifest, $before);
-            $simulation = ['original_core' => $before['drupal/core']['version'], 'simulated_core' => $simulationVersion];
+        $simulationVersions = $this->simulationVersions(getenv('SECURITY_TEST_PACKAGE_VERSIONS') ?: '',
+            getenv('SECURITY_TEST_CORE_VERSION') ?: '');
+        if ($simulationVersions) {
+            $targets = $this->packageSimulationConstraints($simulationVersions, $manifest, $before);
+            $simulation = ['packages' => []];
+            foreach ($simulationVersions as $name => $version) {
+                $simulation['packages'][$name] = ['original' => $before[$name]['version'], 'simulated' => $version];
+            }
             $this->writeJson("$output/simulation.json", $simulation);
-            $this->summary('## SIMULATION — publication disabled\n\nTesting core ' . $simulationVersion);
+            $this->summary("## SIMULATION — publication disabled\n\nTesting packages: " . implode(', ', $targets));
             if (!copy('composer.lock', "$output/original-composer.lock")) {
                 throw new \RuntimeException('Could not retain original simulation baseline');
             }
@@ -537,8 +580,11 @@ final class SecurityMaintenance
                 throw new \RuntimeException('Simulation baseline resolution failed; see simulation-baseline.log');
             }
             $before = $this->packages($this->readJson('composer.lock'));
-            if ($before['drupal/core']['version'] !== $simulationVersion) {
-                throw new \RuntimeException('Simulation baseline did not resolve the requested core version');
+            foreach ($targets as $target) {
+                [$name, $version] = explode(':', $target, 2);
+                if (($before[$name]['version'] ?? null) !== $version) {
+                    throw new \RuntimeException("Simulation baseline did not resolve requested version: $name");
+                }
             }
             if (!copy('composer.lock', "$output/simulated-composer.lock")) {
                 throw new \RuntimeException('Could not retain simulated lockfile');
@@ -915,8 +961,7 @@ final class SecurityMaintenance
             . "This workflow does not merge or deploy.\n";
         if (!empty($evidence['simulation'])) {
             $body = "# SIMULATION — not for publication\n\n"
-                . 'Original core: ' . $evidence['simulation']['original_core']
-                . '; simulated core: ' . $evidence['simulation']['simulated_core'] . ".\n\n" . $body;
+                . 'Package baselines: ' . $this->json($evidence['simulation']['packages']) . ".\n\n" . $body;
         }
         if (!empty($evidence['rss_requires_review'])) {
             $body .= "\n## Additional RSS review\n\n"

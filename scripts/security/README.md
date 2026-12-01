@@ -206,3 +206,41 @@ References:
 - <https://docs.github.com/en/copilot/reference/custom-agents-configuration>
 - <https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow>
 - <https://github.com/peter-evans/create-pull-request>
+
+## Simulate core and contrib versions together
+
+In Actions → Drupal security updates → Run workflow on the default branch,
+set `test_package_versions` to a JSON object, for example:
+
+```json
+{"drupal/core":"11.4.13","drupal/webform":"6.3.0"}
+```
+
+This illustrates the input format, not a claim that Webform 6.3.0 is affected by
+an advisory. Choose versions against the actual advisory and current lockfile.
+Leave publish unchecked. Any nonempty simulation input disables publication,
+even if publish is checked. The legacy `test_core_version` input still works;
+conflicting core values are rejected.
+
+For local use in a disposable checkout:
+
+```sh
+SECURITY_TEST_PACKAGE_VERSIONS='{"drupal/core":"11.4.13","drupal/webform":"6.3.0"}' \
+  php scripts/security/drupal_security.php prepare --output /tmp/security-evidence
+```
+
+Only installed drupal/package names and exact stable x.y.z versions older than
+the locked version are accepted (up to 20 packages). Core stays on its current
+minor line and required core companion packages are aligned automatically.
+Core companions cannot be selected separately. Root constraints are preserved;
+Composer also checks transitive compatibility. No manifest edits are made.
+Prerelease and legacy non-semantic versions require a separately reviewed test.
+
+The baseline command alone disables security blocking and does not install or
+execute package code. Remediation uses normal security blocking and full install
+checks. Evidence includes original-composer.lock, simulated-composer.lock and
+simulation.json recording requested original/simulated versions. Compare the
+proposed lockfile against simulated-composer.lock; review all related changes.
+Feeds and audits remain live: an older package need not have a known advisory.
+A clean baseline yields no AI assessment; blocked resolution or installation
+stops analysis. This input does not fabricate advisories or assert expected IDs.
