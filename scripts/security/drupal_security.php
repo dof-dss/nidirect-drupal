@@ -569,7 +569,13 @@ final class SecurityMaintenance
                 $simulation['packages'][$name] = ['original' => $before[$name]['version'], 'simulated' => $version];
             }
             $this->writeJson("$output/simulation.json", $simulation);
-            $this->summary("## SIMULATION — publication disabled\n\nTesting packages: " . implode(', ', $targets));
+            $baselineRows = ['| Package | Original | Simulated |', '| --- | --- | --- |'];
+            foreach ($targets as $target) {
+                [$name, $version] = explode(':', $target, 2);
+                $baselineRows[] = '| ' . $name . ' | ' . ($before[$name]['version'] ?? 'not installed') . ' | ' . $version . ' |';
+            }
+            $this->summary("## Simulation\n\n**Publication is disabled for this run.**\n\n"
+                . "### Test baseline\n\n" . implode("\n", $baselineRows) . "\n");
             if (!copy('composer.lock', "$output/original-composer.lock")) {
                 throw new \RuntimeException('Could not retain original simulation baseline');
             }
@@ -728,9 +734,19 @@ final class SecurityMaintenance
         if ($path = getenv('GITHUB_OUTPUT')) {
             $this->write($path, "changed=true\n", FILE_APPEND);
         }
-        $this->summary('Prepared a security update affecting ' . count($evidence['changes']) . ' packages. '
-            . 'Composer installation, patches, platform requirements and audit passed. '
-            . 'Application tests and runtime exposure remain for CI/review.');
+        $changeRows = ['| Package | Baseline | Proposed |', '| --- | --- | --- |'];
+        foreach ($evidence['changes'] as $change) {
+            $changeRows[] = '| ' . $change['package'] . ' | ' . $change['before'] . ' | ' . $change['after'] . ' |';
+        }
+        $this->summary("## Preparation complete\n\nPrepared an update affecting **" . count($evidence['changes'])
+            . " packages**.\n\n### Proposed dependency changes\n\n" . implode("\n", $changeRows)
+            . "\n\n### Checks passed\n\n"
+            . implode("\n", array_map(static fn($check) => '- ' . $check, $evidence['checks']))
+            . "\n\n### Remaining review\n\n"
+            . "- Review the generated assessment and dependency diff.\n"
+            . "- Run application tests and verify database updates and cache rebuilds in QA.\n"
+            . "- Confirm target-environment exposure and deployment readiness.\n\n"
+            . "Evidence and command logs are available in the **security-evidence** artifact.\n");
     }
 
     public function summary(string $message): void
@@ -1008,6 +1024,10 @@ final class SecurityMaintenance
         }
         $this->write("$output/pr-body.md", $body);
         $this->summary('Draft PR assessment prepared. Publication is a separate, explicitly enabled job.');
+        if ($summaryPath = getenv('GITHUB_STEP_SUMMARY')) {
+            // Display the same sanitized body saved for publication; keep it out of command logs.
+            $this->write($summaryPath, "\n## Proposed PR body\n\n" . $body . "\n", FILE_APPEND);
+        }
     }
 }
 
