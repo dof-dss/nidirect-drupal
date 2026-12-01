@@ -223,6 +223,27 @@ $tests['contrib simulation preserves baselines without installing vulnerable cod
     });
 };
 
+$tests['assessment leads the PR and terminal escapes are removed from expandable output'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $client = static function (string $prompt, array $options): string {
+            truth(str_contains($prompt, 'within 300 words'));
+            truth(str_contains($prompt, '## Applies to this project'));
+            return "## Overview\n\n\x1b[31mUpdate core\x1b[0m: \x1b]8;;https://www.drupal.org/sa-core-2026-019\x07Advisory\x1b]8;;\x07";
+        };
+        $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-token', 'COPILOT_MAX_AI_CREDITS' => null],
+            static fn() => $runner->analyse($directory));
+        $body = file_get_contents($directory . '/pr-body.md');
+        truth(str_starts_with($body, '## Overview'));
+        truth(str_contains($body, 'Update core: Advisory'));
+        truth(!str_contains($body, "\x1b"));
+        truth(!str_contains($body, "\x07"));
+        truth(str_contains($body, '<details>'));
+        truth(strpos($body, 'Dependency changes') > strpos($body, '## Overview'));
+    });
+};
+
 $tests['unknown targets are rejected'] = static function () use ($security): void {
     rejects(static fn() => $security->targetsFor([['package' => 'drupal/unknown']], [], []));
 };
