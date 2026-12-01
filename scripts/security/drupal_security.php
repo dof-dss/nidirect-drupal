@@ -575,7 +575,7 @@ final class SecurityMaintenance
                 $baselineRows[] = '| ' . $name . ' | ' . ($before[$name]['version'] ?? 'not installed') . ' | ' . $version . ' |';
             }
             $this->summary("## Simulation\n\n**Publication is disabled for this run.**\n\n"
-                . "### Test baseline\n\n" . implode("\n", $baselineRows) . "\n");
+                . "<details>\n<summary>Simulation baseline</summary>\n\n" . implode("\n", $baselineRows) . "\n\n</details>\n");
             if (!copy('composer.lock', "$output/original-composer.lock")) {
                 throw new \RuntimeException('Could not retain original simulation baseline');
             }
@@ -738,15 +738,13 @@ final class SecurityMaintenance
         foreach ($evidence['changes'] as $change) {
             $changeRows[] = '| ' . $change['package'] . ' | ' . $change['before'] . ' | ' . $change['after'] . ' |';
         }
-        $this->summary("## Preparation complete\n\nPrepared an update affecting **" . count($evidence['changes'])
-            . " packages**.\n\n### Proposed dependency changes\n\n" . implode("\n", $changeRows)
-            . "\n\n### Checks passed\n\n"
+        $this->summary("## Preparation complete\n\n**" . count($evidence['changes'])
+            . " packages updated.** Composer validation, installation, platform checks and security audit passed.\n\n"
+            . "See the **analyse** summary for impact and QA guidance; **security-evidence** contains logs and evidence.\n\n"
+            . "<details>\n<summary>Dependency changes and check results</summary>\n\n"
+            . implode("\n", $changeRows) . "\n\n"
             . implode("\n", array_map(static fn($check) => '- ' . $check, $evidence['checks']))
-            . "\n\n### Remaining review\n\n"
-            . "- Review the generated assessment and dependency diff.\n"
-            . "- Run application tests and verify database updates and cache rebuilds in QA.\n"
-            . "- Confirm target-environment exposure and deployment readiness.\n\n"
-            . "Evidence and command logs are available in the **security-evidence** artifact.\n");
+            . "\n\n</details>\n");
     }
 
     public function summary(string $message): void
@@ -945,7 +943,16 @@ final class SecurityMaintenance
             . 'Summarize published severity and prerequisites, distinguishing advisory facts from unknown deployment exposure. '
             . 'Severity may come from structured evidence or supplied advisory text; flag conflicts rather than guessing. '
             . 'Use at most three short bullets in each of the first three sections and five actionable checklist items in Next steps. '
-            . 'For each next step state a concrete check or expected outcome. Include advisory-specific database updates or permissions when evidenced. '
+            . 'For each next step state the affected behaviour, a concrete check and its expected outcome; omit generic review/test/deploy reminders. '
+            . 'Hosted Upsun deploy hooks already run required Drush database, configuration and cache commands: verify hook success rather than ask for duplicate commands. '
+            . 'For local DDEV deployment preparation, use ddev drush deploy -y (with the correct site URI where needed); this is not application QA or a substitute for custom hosted hooks. '
+            . 'Always address Solr/search, Drupal caching policy and connected services such as Fastly, compactly within the four sections. '
+            . 'For each distinguish evidenced impact, plausible indirect impact requiring verification, or no impact indicated by supplied evidence; never assert unaffected without proof. '
+            . 'Tie checks to the changed packages/advisory mechanism. For search consider indexing/query failures, filters/facets and anonymous versus authenticated result access; '
+            . 'for caching consider cache tags/contexts/max-age, invalidation after edits, stale content and cross-user leakage; '
+            . 'for Fastly consider purge propagation, origin versus edge responses and Cache-Control/Vary or surrogate headers. '
+            . 'Do not prescribe reindexing, Solr schema changes or broad cache purges unless evidence warrants them. '
+            . 'Do not imply these services are installed, enabled or reachable when that is unknown. Include advisory-specific update hooks or permissions only when evidenced. '
             . 'Link only the key advisories using Markdown links; PHP appends a complete advisory reference list separately. '
             . 'Use plain Markdown only: no terminal hyperlinks, ANSI escapes, box-drawing tables, or wide tables. '
             . 'When no private context is supplied, say project-specific configuration is unknown in Relevant context. '
@@ -980,11 +987,11 @@ final class SecurityMaintenance
         $body = $assessment . "\n\n"
             . "_Copilot-generated; advisory facts and project applicability require human review._\n\n"
             . '**Automated checks:** ' . implode('; ', $evidence['checks']) . ".\n\n"
-            . "**Still required:** application tests, database updates, cache rebuilds and deployment/exposure verification.\n\n"
+            . "**Still required:** advisory-specific QA and target-environment verification; see Next steps.\n\n"
             . "<details>\n<summary>Dependency changes and validation scope</summary>\n\n"
             . "Targeted update within existing Composer constraints; no manifest or patch edits.\n\n"
             . implode("\n", $rows) . "\n\n"
-            . "Review related dependencies, patches and update hooks. Check CircleCI and test in a disposable environment. "
+            . "Hosted deploy hooks handle routine Drush updates; confirm their success. For local preparation use `ddev drush deploy -y` for the correct site, then run the QA checks above. "
             . "This workflow does not merge or deploy.\n\n</details>\n";
         $references = [];
         foreach ($evidence['advisories'] as $record) {

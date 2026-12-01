@@ -229,6 +229,10 @@ $tests['assessment leads the PR and terminal escapes are removed from expandable
         $client = static function (string $prompt, array $options): string {
             truth(str_contains($prompt, 'within 300 words'));
             truth(str_contains($prompt, '## Applies to this project'));
+            foreach (['Solr/search', 'Fastly', 'cache tags/contexts/max-age', 'ddev drush deploy -y',
+                'verify hook success', 'never assert unaffected without proof'] as $instruction) {
+                truth(str_contains($prompt, $instruction), 'Missing QA instruction: ' . $instruction);
+            }
             return "## Overview\n\n\x1b[31mUpdate core\x1b[0m: \x1b]8;;https://www.drupal.org/sa-core-2026-019\x07Advisory\x1b]8;;\x07";
         };
         $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
@@ -240,6 +244,8 @@ $tests['assessment leads the PR and terminal escapes are removed from expandable
         truth(!str_contains($body, "\x1b"));
         truth(!str_contains($body, "\x07"));
         truth(str_contains($body, '<details>'));
+        truth(!str_contains($body, 'application tests, database updates, cache rebuilds'));
+        truth(str_contains($body, 'ddev drush deploy -y'));
         truth(strpos($body, 'Dependency changes') > strpos($body, '## Overview'));
     });
 };
@@ -575,6 +581,7 @@ $tests['RSS signals without ranges remain visible for review'] = static function
 
 $tests['RSS-only vulnerabilities drive updates and are rechecked'] = static function (): void {
     temporary(static function (string $directory): void {
+        $summaries = [];
         fixtureProject($directory);
         $updated = false;
         $commands = static function (array $args) use ($directory, &$updated): array {
@@ -596,7 +603,7 @@ $tests['RSS-only vulnerabilities drive updates and are rechecked'] = static func
             static fn(string $url): string => feed('<p>Project machine name: token</p>'
                 . '<div class="field-name-field-affected-versions"><div>Affected versions:</div>'
                 . '<div>&lt;1.0.1</div></div>'),
-            $commands, null, static function (string $message): void {},
+            $commands, null, static function (string $message) use (&$summaries): void { $summaries[] = $message; },
         );
         environment(['GITHUB_OUTPUT' => $directory . '/outputs'], static fn() => $runner->prepare($directory . '/artifacts'));
         truth($updated);
@@ -606,6 +613,10 @@ $tests['RSS-only vulnerabilities drive updates and are rechecked'] = static func
         same(false, $evidence['rss_after'][0]['affected']);
         truth(str_contains(file_get_contents($directory . '/outputs'), 'changed=true'));
         truth(is_file($directory . '/artifacts/composer.lock'));
+        $summary = implode("\n", $summaries);
+        truth(str_contains($summary, '<summary>Dependency changes and check results</summary>'));
+        truth(!str_contains($summary, '### Remaining review'));
+        truth(str_contains($summary, '**1 packages updated.**'));
     });
 };
 
@@ -628,6 +639,8 @@ $tests['subprocess input over 128 KiB is streamed without shell or argv expansio
     same($input, $result['stdout']);
     same('complete', $result['stderr']);
 };
+
+putenv('GITHUB_STEP_SUMMARY');
 
 $failures = 0;
 foreach ($tests as $name => $test) {

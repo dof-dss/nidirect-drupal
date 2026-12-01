@@ -244,3 +244,21 @@ proposed lockfile against simulated-composer.lock; review all related changes.
 Feeds and audits remain live: an older package need not have a known advisory.
 A clean baseline yields no AI assessment; blocked resolution or installation
 stops analysis. This input does not fabricate advisories or assert expected IDs.
+
+## Reading the run summaries
+
+Prepare shows the outcome and a compact validation status. Simulation baselines,
+full package changes and individual checks are expandable; command logs remain in
+`security-evidence`. Applicability warnings remain visible.
+
+Analyse includes the proposed PR body. Its QA guidance focuses on advisory-specific
+behaviour and expected outcomes, including Solr/search, Drupal caching and connected
+services such as Fastly. These are impact questions, not assumptions that the services
+are enabled or affected. Unknown configuration must remain explicit.
+
+Upsun deploy hooks already run the required Drush commands. Review their success
+rather than repeat those commands manually. For local preparation after installing
+the proposed dependencies, use `ddev drush deploy -y` with the correct site URI where
+needed. This covers the standard Drush deployment sequence, not custom hosted hooks,
+search reindexing, CDN invalidation or application QA. Do not prescribe those extra
+operations without evidence that the update requires them.
