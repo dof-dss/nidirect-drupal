@@ -1,0 +1,572 @@
+diff --git a/README.md b/README.md
+index 4099986..4711a27 100644
+--- a/README.md
++++ b/README.md
+@@ -27,6 +27,10 @@ Upon installation, the Media Favourites module provides:
+ 3. Views field to favourite/unfavourite media items.
+ 4. A permission to allow users to favourite/unfavourite media items.
+ 
++Users with the permission can also toggle favourites in the media library
++modal's grid and favourites displays. The modal's table display is unchanged.
++Existing installations do not need to update their View configuration.
++
+ ## MAINTAINERS
+ 
+ Current maintainers for Drupal 10/11:
+diff --git a/css/media_library_favorites.css b/css/media_library_favorites.css
+index 0f1c2c0..edaf6f4 100644
+--- a/css/media_library_favorites.css
++++ b/css/media_library_favorites.css
+@@ -51,6 +51,10 @@
+   opacity: 0.6;
+ }
+ 
++.media-library-item--disabled .media-library-item__favorite:not([aria-disabled="true"]) {
++  pointer-events: auto;
++}
++
+ .media-library-item:has(.media-library-item__remove) .media-library-item__favorite {
+   right: 2.5rem;
+ }
+diff --git a/js/media_library_favorites.js b/js/media_library_favorites.js
+index 9678a53..5a66120 100644
+--- a/js/media_library_favorites.js
++++ b/js/media_library_favorites.js
+@@ -12,15 +12,27 @@
+ 
+         link.addEventListener('click', async (e) => {
+           e.preventDefault();
++          e.stopPropagation();
+ 
++          if (link.getAttribute('aria-disabled') === 'true') {
++            return;
++          }
+           link.setAttribute('aria-disabled', 'true');
+ 
+           let data;
+           try {
+             const response = await fetch(link.href, { method: 'POST' });
++            if (!response.ok) {
++              throw new Error(`Favorite request failed: ${response.status}`);
++            }
+             data = await response.json();
++            if (data.status !== 'added' && data.status !== 'removed') {
++              throw new Error('Invalid favorite response');
++            }
+           }
+-          catch {
++          catch (error) {
++            console.error(error);
++            Drupal.announce(Drupal.t('Unable to update favorite. Please try again.'), 'assertive');
+             link.removeAttribute('aria-disabled');
+             return;
+           }
+@@ -43,7 +55,7 @@
+             link.setAttribute('aria-pressed', 'false');
+             link.setAttribute('aria-label', removedLabel);
+ 
+-            if (settings.isFavoritesOnlyView) {
++            if (link.closest('.media-library-favorites-only')) {
+               const item = link.closest('.media-library-item');
+               if (item && item.parentElement) {
+                 const siblings = [...item.parentElement.querySelectorAll('.media-library-item')];
+@@ -54,6 +66,7 @@
+                   focusTarget.querySelector('.media-library-item__favorite, a, button')?.focus();
+                 }
+               }
++              link.removeAttribute('aria-disabled');
+               Drupal.announce(removedLabel);
+               return;
+             }
+diff --git a/media_library_favorites.module b/media_library_favorites.module
+index f99fd57..3869db2 100644
+--- a/media_library_favorites.module
++++ b/media_library_favorites.module
+@@ -5,7 +5,6 @@
+  * Primary module hooks for Media Library Favorites module.
+  */
+ 
+-use Drupal\Core\Cache\RefinableCacheableDependencyInterface;
+ use Drupal\Core\Entity\EntityInterface;
+ use Drupal\Core\Url;
+ use Drupal\media\MediaInterface;
+@@ -70,11 +69,12 @@ function media_library_favorites_views_pre_render(ViewExecutable $view) {
+     if (\Drupal::currentUser()->hasPermission('allow media favorites')) {
+       $view->element['#attached']['library'][] = 'media_library_favorites/favorite';
+ 
+-      // If the View uses the MediaFavouritesFilter add a flag that will trigger
+-      // removal of a media item if it's un-favorited.
++      // Mark the view itself so AJAX navigation cannot leave a stale global
++      // favorites-only setting on another display.
+       foreach ($view->filter as $filter) {
+         if ($filter instanceof \Drupal\media_library_favorites\Plugin\views\filter\MediaFavoritesFilter) {
+-          $view->element['#attached']['drupalSettings']['mediaLibraryFavorites']['isFavoritesOnlyView'] = TRUE;
++          $classes = $view->display_handler->getOption('css_class');
++          $view->display_handler->overrideOption('css_class', trim($classes . ' media-library-favorites-only'));
+           break;
+         }
+       }
+@@ -105,6 +105,9 @@ function media_library_favorites_media_delete(EntityInterface $entity) {
+   }
+ }
+ 
++/**
++ * Implements hook_views_pre_view().
++ */
+ function media_library_favorites_views_pre_view(ViewExecutable $view, $display_id, array &$args) {
+   if ($view->id() == 'media_library') {
+     $view_label = \Drupal::config('media_library_favorites.settings')->get('view_label');
+@@ -117,13 +120,24 @@ function media_library_favorites_views_pre_view(ViewExecutable $view, $display_i
+       }
+     }
+ 
+-    // Ensure the favourite toggle field appears on the favorites display even
+-    // if the install hook stored a version of the display without it.
+-    if ($display_id === 'favorites' && \Drupal::currentUser()->hasPermission('allow media favorites')) {
+-      $display = $view->displayHandlers->get('favorites');
++    // Add the toggle to the modal grids without changing their saved fields.
++    // Also repair older favorites page configurations that lack the field.
++    if (in_array($display_id, ['favorites', 'widget', 'widget_favorites'], TRUE) && \Drupal::currentUser()->hasPermission('allow media favorites')) {
++      $display = $view->displayHandlers->get($display_id);
++      // The toggle's state is stored in user.data, which has no cache tags.
++      $display->overrideOption('cache', ['type' => 'none', 'options' => []]);
++      $view->element['#cache']['contexts'][] = 'user';
++      $view->element['#cache']['max-age'] = 0;
+       $fields = $display->getOption('fields') ?: [];
+ 
+-      if (!isset($fields['media_library_favorites_field'])) {
++      $has_favorite_field = FALSE;
++      foreach ($fields as $field) {
++        if (($field['plugin_id'] ?? '') === 'media_library_favorites_field') {
++          $has_favorite_field = TRUE;
++          break;
++        }
++      }
++      if (!$has_favorite_field) {
+         $fields['media_library_favorites_field'] = [
+           'id' => 'media_library_favorites_field',
+           'table' => 'media_field_data',
+@@ -176,9 +190,8 @@ function media_library_favorites_views_pre_view(ViewExecutable $view, $display_i
+           'empty_zero' => FALSE,
+           'hide_alter_empty' => TRUE,
+         ];
+-        $display->setOption('fields', $fields);
++        $display->overrideOption('fields', $fields);
+       }
+     }
+   }
+ }
+-
+diff --git a/media_library_favorites.services.yml b/media_library_favorites.services.yml
+new file mode 100644
+index 0000000..d32f24b
+--- /dev/null
++++ b/media_library_favorites.services.yml
+@@ -0,0 +1,5 @@
++services:
++  media_library_favorites.route_subscriber:
++    class: Drupal\media_library_favorites\Routing\RouteSubscriber
++    tags:
++      - { name: event_subscriber }
+diff --git a/src/Plugin/views/field/MediaFavoritesField.php b/src/Plugin/views/field/MediaFavoritesField.php
+index 1313fe9..cb7461d 100644
+--- a/src/Plugin/views/field/MediaFavoritesField.php
++++ b/src/Plugin/views/field/MediaFavoritesField.php
+@@ -2,6 +2,7 @@
+ 
+ namespace Drupal\media_library_favorites\Plugin\views\field;
+ 
++use Drupal\Core\Cache\CacheableDependencyInterface;
+ use Drupal\Core\Url;
+ use Drupal\views\Attribute\ViewsField;
+ use Drupal\views\Plugin\views\field\FieldPluginBase;
+@@ -11,7 +12,28 @@ use Drupal\views\ResultRow;
+  * @ViewsField("media_library_favorites_field")
+  */
+ #[ViewsField("media_library_favorites_field")]
+-class MediaFavoritesField extends FieldPluginBase {
++class MediaFavoritesField extends FieldPluginBase implements CacheableDependencyInterface {
++
++  /**
++   * {@inheritdoc}
++   */
++  public function getCacheContexts() {
++    return ['user'];
++  }
++
++  /**
++   * {@inheritdoc}
++   */
++  public function getCacheTags() {
++    return [];
++  }
++
++  /**
++   * {@inheritdoc}
++   */
++  public function getCacheMaxAge() {
++    return 0;
++  }
+ 
+   /**
+    * {@inheritdoc}
+@@ -71,6 +93,10 @@ class MediaFavoritesField extends FieldPluginBase {
+         'data-media-id' => $mid,
+         'data-media-name' => $aria_name,
+       ],
++      '#cache' => [
++        'contexts' => ['user'],
++        'max-age' => 0,
++      ],
+       '#attached' => [
+         'library' => ['media_library_favorites/favorite'],
+         'drupalSettings' => [
+diff --git a/src/Plugin/views/filter/MediaFavoritesFilter.php b/src/Plugin/views/filter/MediaFavoritesFilter.php
+index 69fafcc..eff9753 100644
+--- a/src/Plugin/views/filter/MediaFavoritesFilter.php
++++ b/src/Plugin/views/filter/MediaFavoritesFilter.php
+@@ -56,6 +56,20 @@ class MediaFavoritesFilter extends FilterPluginBase {
+     return FALSE;
+   }
+ 
++  /**
++   * {@inheritdoc}
++   */
++  public function getCacheContexts() {
++    return array_unique(array_merge(parent::getCacheContexts(), ['user']));
++  }
++
++  /**
++   * {@inheritdoc}
++   */
++  public function getCacheMaxAge() {
++    return 0;
++  }
++
+   /**
+    * {@inheritdoc}
+    */
+diff --git a/src/Routing/RouteSubscriber.php b/src/Routing/RouteSubscriber.php
+new file mode 100644
+index 0000000..8da51af
+--- /dev/null
++++ b/src/Routing/RouteSubscriber.php
+@@ -0,0 +1,22 @@
++<?php
++
++namespace Drupal\media_library_favorites\Routing;
++
++use Drupal\Core\Routing\RouteSubscriberBase;
++use Symfony\Component\Routing\RouteCollection;
++
++/**
++ * Applies the media library access check to the favorites widget display.
++ */
++class RouteSubscriber extends RouteSubscriberBase {
++
++  /**
++   * {@inheritdoc}
++   */
++  protected function alterRoutes(RouteCollection $collection) {
++    if ($route = $collection->get('view.media_library.widget_favorites')) {
++      $route->addRequirements(['_custom_access' => 'media_library.ui_builder:checkAccess']);
++    }
++  }
++
++}
+diff --git a/tests/js/favorites-toggle.test.js b/tests/js/favorites-toggle.test.js
+new file mode 100644
+index 0000000..1ba35e2
+--- /dev/null
++++ b/tests/js/favorites-toggle.test.js
+@@ -0,0 +1,83 @@
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const path = require('node:path');
++const test = require('node:test');
++const vm = require('node:vm');
++
++const source = fs.readFileSync(path.join(__dirname, '../../js/media_library_favorites.js'), 'utf8');
++
++function setup({ favoritesOnly = false, response = { status: 'removed' } } = {}) {
++  const attributes = {};
++  const handlers = {};
++  const announcements = [];
++  const classes = new Set(['is-favorite']);
++  const next = { focused: false, focus() { this.focused = true; } };
++  const sibling = { querySelector: () => next };
++  const parent = { querySelectorAll: () => [item, sibling] };
++  const item = { parentElement: parent, removed: false, remove() { this.removed = true; } };
++  const link = {
++    href: '/media/1/favorite',
++    dataset: { mediaName: 'Horse' },
++    classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
++    addEventListener: (name, fn) => { handlers[name] = fn; },
++    setAttribute: (name, value) => { attributes[name] = value; },
++    getAttribute: (name) => attributes[name],
++    removeAttribute: (name) => { delete attributes[name]; },
++    closest: (selector) => selector === '.media-library-item' ? item : (favoritesOnly ? {} : null),
++  };
++  const Drupal = {
++    behaviors: {},
++    announce: (message) => announcements.push(message),
++    t: (message) => message,
++  };
++  let fetchCount = 0;
++  const context = {
++    Drupal,
++    jQuery: () => {},
++    once: () => [link],
++    drupalSettings: { mediaLibraryFavorites: { favoriteText: 'Favorite', unfavoriteText: 'Unfavorite', isFavoritesOnlyView: true } },
++    console: { error() {} },
++    fetch: async () => {
++      fetchCount++;
++      if (response instanceof Error) throw response;
++      return { ok: true, json: async () => response };
++    },
++  };
++  vm.runInNewContext(source, context);
++  Drupal.behaviors.mediaLibraryFavoritesToggle.attach({});
++  return { link, item, next, handlers, attributes, classes, announcements, getFetchCount: () => fetchCount };
++}
++
++function click(handlers) {
++  return handlers.click({ preventDefault() {}, stopPropagation() {} });
++}
++
++test('a stale global favorites setting cannot remove an item from the grid', async () => {
++  const state = setup();
++  await click(state.handlers);
++  assert.equal(state.item.removed, false);
++  assert.equal(state.attributes['aria-pressed'], 'false');
++  assert.equal(state.classes.has('is-favorite'), false);
++});
++
++test('removing a favorite from the favorites view removes only that row and restores focus', async () => {
++  const state = setup({ favoritesOnly: true });
++  await click(state.handlers);
++  assert.equal(state.item.removed, true);
++  assert.equal(state.next.focused, true);
++});
++
++test('a failed toggle reports the error and allows a retry', async () => {
++  const state = setup({ response: new Error('offline') });
++  await click(state.handlers);
++  assert.equal(state.attributes['aria-disabled'], undefined);
++  assert.equal(state.classes.has('is-favorite'), true);
++  assert.equal(state.announcements[0], 'Unable to update favorite. Please try again.');
++});
++
++test('concurrent clicks issue only one request', async () => {
++  const state = setup({ response: { status: 'added' } });
++  await Promise.all([click(state.handlers), click(state.handlers)]);
++  assert.equal(state.getFetchCount(), 1);
++  assert.equal(state.attributes['aria-pressed'], 'true');
++});
+diff --git a/tests/src/FunctionalJavascript/ModalFavoritesTest.php b/tests/src/FunctionalJavascript/ModalFavoritesTest.php
+new file mode 100644
+index 0000000..1cf44a5
+--- /dev/null
++++ b/tests/src/FunctionalJavascript/ModalFavoritesTest.php
+@@ -0,0 +1,80 @@
++<?php
++
++namespace Drupal\Tests\media_library_favorites\FunctionalJavascript;
++
++use Drupal\Tests\media_library\FunctionalJavascript\MediaLibraryTestBase;
++use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
++
++/**
++ * Tests favorites in the media library modal.
++ *
++ * @group media_library_favorites
++ */
++#[RunTestsInSeparateProcesses]
++class ModalFavoritesTest extends MediaLibraryTestBase {
++
++  /**
++   * {@inheritdoc}
++   */
++  protected static $modules = ['media_library_favorites'];
++
++  /**
++   * {@inheritdoc}
++   */
++  protected $defaultTheme = 'claro';
++
++  /**
++   * Tests toggles, display navigation, selection and permissions.
++   */
++  public function testModalFavorites(): void {
++    $items = $this->createMediaItems(['type_one' => ['Horse', 'Bear']]);
++    $account = $this->drupalCreateUser([
++      'access content',
++      'create basic_page content',
++      'view media',
++      'allow media favorites',
++    ]);
++    $this->drupalLogin($account);
++    $this->drupalGet('node/add/basic_page');
++    $this->openMediaLibraryForField('field_unlimited_media');
++
++    $id = $items['Horse']->id();
++    $toggle = ".media-library-item__favorite[data-media-id=\"$id\"]";
++    $this->assertElementExistsAfterWait('css', $toggle)->click();
++    $this->assertJsCondition("document.querySelector('$toggle').getAttribute('aria-pressed') === 'true'");
++    $this->assertJsCondition('Drupal.MediaLibrary.currentSelection.length === 0');
++
++    $this->assertSession()->elementExists('css', '.views-display-link-widget_favorites')->click();
++    $this->assertElementExistsAfterWait('css', ".media-library-favorites-only $toggle");
++    $this->assertSession()->elementsCount('css', '.media-library-item__favorite', 1);
++    $this->getSession()->executeScript("jQuery('$toggle').closest('.js-media-library-item').find('.js-click-to-select-checkbox input').prop('checked', true).trigger('change')");
++    $this->assertJsCondition("Drupal.MediaLibrary.currentSelection.includes('$id')");
++    $this->assertSession()->elementExists('css', $toggle)->click();
++    $this->assertJsCondition("!document.querySelector('$toggle')");
++    $this->assertJsCondition("Drupal.MediaLibrary.currentSelection.includes('$id')");
++
++    $this->assertSession()->elementExists('css', '.views-display-link-widget')->click();
++    $this->assertElementExistsAfterWait('css', ".js-media-library-view[data-view-display-id='widget'] $toggle");
++    $this->assertSession()->elementExists('css', $toggle)->click();
++    $this->assertJsCondition("document.querySelector('$toggle').getAttribute('aria-pressed') === 'true'");
++    $this->assertSession()->elementExists('css', $toggle)->click();
++    $this->assertJsCondition("document.querySelector('$toggle').getAttribute('aria-pressed') === 'false'");
++    $this->assertSession()->elementExists('css', $toggle);
++    $this->assertElementExistsAfterWait('css', '.ui-dialog-buttonpane')->pressButton('Insert selected');
++    $this->assertElementExistsAfterWait('css', '#field_unlimited_media-media-library-wrapper [data-media-library-item-delta]');
++    $this->assertSession()->pageTextContains('Horse');
++    $this->drupalGet('admin/content/media-widget-favorites');
++    $this->assertSession()->statusCodeEquals(403);
++
++    $this->drupalLogout();
++    $other = $this->drupalCreateUser(['access content', 'create basic_page content', 'view media']);
++    $this->drupalLogin($other);
++    $this->drupalGet('node/add/basic_page');
++    $this->openMediaLibraryForField('field_unlimited_media');
++    $this->assertSession()->elementNotExists('css', '.media-library-item__favorite');
++    $this->assertSession()->elementNotExists('css', '.views-display-link-widget_favorites');
++    $this->drupalGet('admin/content/media-widget-favorites');
++    $this->assertSession()->statusCodeEquals(403);
++  }
++
++}
+diff --git a/tests/src/Kernel/ModalDisplayTest.php b/tests/src/Kernel/ModalDisplayTest.php
+new file mode 100644
+index 0000000..aa69e44
+--- /dev/null
++++ b/tests/src/Kernel/ModalDisplayTest.php
+@@ -0,0 +1,115 @@
++<?php
++
++namespace Drupal\Tests\media_library_favorites\Kernel;
++
++use Drupal\Core\Session\AccountInterface;
++use Drupal\Core\Routing\RouteBuildEvent;
++use Drupal\KernelTests\KernelTestBase;
++use Drupal\media_library_favorites\Plugin\views\field\MediaFavoritesField;
++use Drupal\views\Views;
++use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
++use Symfony\Component\Routing\Route;
++use Symfony\Component\Routing\RouteCollection;
++
++/**
++ * Tests the modal view alterations.
++ *
++ * @group media_library_favorites
++ */
++#[RunTestsInSeparateProcesses]
++class ModalDisplayTest extends KernelTestBase {
++
++  /**
++   * {@inheritdoc}
++   */
++  protected static $modules = [
++    'system',
++    'user',
++    'field',
++    'file',
++    'image',
++    'filter',
++    'text',
++    'media',
++    'views',
++    'media_library',
++    'media_library_favorites',
++  ];
++
++  /**
++   * {@inheritdoc}
++   */
++  protected function setUp(): void {
++    parent::setUp();
++    $this->installConfig(['system', 'views', 'media_library']);
++  }
++
++  /**
++   * Existing modal displays acquire the toggle without saving configuration.
++   */
++  public function testWidgetFields(): void {
++    $storage = $this->container->get('entity_type.manager')->getStorage('view');
++    $view = $storage->load('media_library');
++    $displays = $view->get('display');
++    $displays['widget_favorites'] = $displays['widget'];
++    $displays['widget_favorites']['id'] = 'widget_favorites';
++    $displays['widget_favorites']['display_options']['path'] = 'admin/content/media-widget-favorites';
++    $displays['widget_favorites']['display_options']['filters']['media_library_favorites_filter'] = [
++      'id' => 'media_library_favorites_filter',
++      'table' => 'media_field_data',
++      'field' => 'media_library_favorites_is_favorite',
++      'plugin_id' => 'media_library_favorites_filter',
++    ];
++    $view->set('display', $displays);
++    $view->save();
++    $account = $this->createMock(AccountInterface::class);
++    $account->method('hasPermission')->willReturn(TRUE);
++    $this->container->get('current_user')->setAccount($account);
++
++    foreach (['widget', 'widget_favorites'] as $display_id) {
++      $executable = Views::getView('media_library');
++      $executable->setDisplay($display_id);
++      $executable->preExecute();
++      $fields = $executable->display_handler->getOption('fields');
++      $this->assertArrayHasKey('media_library_select_form', $fields);
++      $this->assertArrayHasKey('rendered_entity', $fields);
++      $this->assertSame('media_library_favorites_field', $fields['media_library_favorites_field']['plugin_id']);
++      $this->assertSame('none', $executable->display_handler->getOption('cache')['type']);
++      $this->assertSame('none', $executable->display_handler->getPlugin('cache')->getPluginId());
++      $this->assertSame(0, $executable->element['#cache']['max-age']);
++      $executable->initHandlers();
++      $this->assertInstanceOf(MediaFavoritesField::class, $executable->field['media_library_favorites_field']);
++      $this->assertSame(['user'], $executable->field['media_library_favorites_field']->getCacheContexts());
++      media_library_favorites_views_pre_render($executable);
++      $class = $executable->display_handler->getOption('css_class');
++      $this->assertSame($display_id === 'widget_favorites', str_contains($class, 'media-library-favorites-only'));
++      $executable->postExecute();
++    }
++
++    $storage->resetCache(['media_library']);
++    $displays = $storage->load('media_library')->get('display');
++    $this->assertArrayNotHasKey('media_library_favorites_field', $displays['widget']['display_options']['fields']);
++    $this->assertArrayNotHasKey('media_library_favorites_field', $displays['widget_favorites']['display_options']['fields']);
++
++    $account = $this->createMock(AccountInterface::class);
++    $account->method('hasPermission')->willReturn(FALSE);
++    $this->container->get('current_user')->setAccount($account);
++    $executable = Views::getView('media_library');
++    $executable->setDisplay('widget');
++    $executable->preExecute();
++    $this->assertArrayNotHasKey('media_library_favorites_field', $executable->display_handler->getOption('fields'));
++    $executable->postExecute();
++  }
++
++  /**
++   * The favorites widget route uses the core modal access check.
++   */
++  public function testWidgetRouteAccess(): void {
++    $routes = new RouteCollection();
++    $routes->add('view.media_library.widget_favorites', new Route('/test'));
++    $this->container->get('media_library_favorites.route_subscriber')
++      ->onAlterRoutes(new RouteBuildEvent($routes));
++    $this->assertSame('media_library.ui_builder:checkAccess', $routes->get('view.media_library.widget_favorites')->getRequirement('_custom_access'));
++  }
++
++}
