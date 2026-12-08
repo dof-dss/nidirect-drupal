@@ -214,21 +214,6 @@ display:
             multiple: false
             remember_roles:
               authenticated: authenticated
-              anonymous: '0'
-              administrator: '0'
-              gp_author_user: '0'
-              author_user: '0'
-              gp_supervisor_user: '0'
-              news_supervisor: '0'
-              supervisor_user: '0'
-              editor_user: '0'
-              admin_user: '0'
-              apps_user: '0'
-              health_condition_author_user: '0'
-              health_condition_supervisor_user: '0'
-              driving_instructor_supervisor_user: '0'
-              qa_user: '0'
-              qa: '0'
             expose_fields: false
             placeholder: 'Search contacts'
             searched_fields_id: ''
@@ -246,7 +231,7 @@ display:
             default_group: All
             default_group_multiple: {  }
             group_items: {  }
-          parse_mode: sloppy_terms
+          parse_mode: terms
           min_length: 2
           fields:
             - address_line1
@@ -254,6 +239,9 @@ display:
             - body
             - field_supplementary_contact
             - title_fulltext
+            - title_ngram
+            - title_spellcheck
+            - title_txtedge
       style:
         type: html_list
       row:
