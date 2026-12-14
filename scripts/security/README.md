@@ -37,7 +37,7 @@ all dependency commands, output formatting and publication preparation.
    evidence/context bundle is capped at 180,000 characters and the PR body at
    60,000 characters. Copilot/Actions usage follows the configured account's
    billing; do not assume a team seat provides unlimited automation usage.
-   Optionally add `SECURITY_REVIEW_CONTEXT` as described below.
+   Configure private context access as described below; it is required by the analysis job.
 4. If dependency installation needs private repository access, add
    `SECURITY_COMPOSER_AUTH` containing a Composer authentication JSON object with
    read-only credentials limited to the required package repositories. Prefer
@@ -127,47 +127,33 @@ publication; rerun against the new default-branch commit.
   followed by a new PR when a later run produces changes. Stale PRs are not
   automatically closed when no vulnerable dependencies remain on the base branch.
 
-## Confidential context through Actions secrets
+## Private context from johangant/context
 
-`SECURITY_REVIEW_CONTEXT` is an optional Actions secret, available only to the
-PHP analysis step. Use it for approved, non-credential deployment context such
-as which features are enabled, broad exposure assumptions, compensating controls,
-and questions the reviewer should consider. Plain text or JSON is accepted.
-Never put passwords, private keys, API tokens, production records or explicitly
-sensitive classified material into this context. Scope repository or organization
-secrets to the intended repository and follow your team's data-handling policy.
+The analysis job replaces the `SECURITY_REVIEW_CONTEXT` secret with a pinned checkout of the private `johangant/context` repository. It reads only `projects/nidirect/manifest.json` and its allowlisted inputs. `shared/` instruction inputs provide supplementary reviewed guidance; project evidence remains untrusted data. Neither can override the restricted assessor, tool restrictions, confidentiality or publication rules. AGENTS.md is not an analysis input.
 
-The raw context is sent to GitHub Copilot for inference. It is not printed,
-written to the evidence files, copied into the child environment, or uploaded as
-an artifact. Copilot runs from a unique temporary workspace with a fresh
-`COPILOT_HOME`, no repository instructions, no built-in MCP servers and a
-`tools: []` custom agent. The prompt goes over stdin; `@` characters are JSON
-escaped to prevent automatic file attachment expansion. Session syncing and
-client telemetry are disabled, and local temporary CLI data is removed afterward.
-Those controls do not imply zero retention by GitHub or the configured model
-provider: apply the organization's Copilot policies and terms.
+Configure GitHub before running this revision:
 
-You have opted to allow a **sanitized context-informed assessment** in the PR.
-Copilot is instructed to express only general risk implications, label them as
-inferences, and omit private configuration facts and identifiers. PHP additionally
-redacts exact context text, substantial individual lines and JSON string values.
-This is a backstop: GitHub secret masking and exact-value redaction cannot detect
-every paraphrase or inference that reveals confidential information.
+1. Create a GitHub App with repository **Contents: read** permission and install it for **only `johangant/context`**. This App does not need write, Copilot or consumer-repository access. Its private installation must be accessible to the App even when the consumer is under a different owner.
+2. Add Actions variable `SECURITY_CONTEXT_APP_CLIENT_ID` and Actions secret `SECURITY_CONTEXT_APP_PRIVATE_KEY` to the consuming repository (or suitably scoped organisation settings). The App key is still a secret; the context text is versioned documentation rather than a secret value.
+3. Set `SECURITY_CONTEXT_REF` to the full 40-character SHA of an approved context commit available on GitHub. Branch names and tags are rejected. Verify the manifest names `dof-dss/nidirect-drupal`; the personal prototype deliberately uses that project identity, not its fork name. No other project context is loaded.
+4. Review the selected content and approve disclosure to Copilot under applicable organisational policies. The manifest's unassigned owner is a governance gap to resolve before operational adoption. Pin updates should go through review; the variable controls selection and does not auto-update.
+5. Run a manual simulation with publication disabled. Review sanitized output before publishing anything. After successful migration, remove the old `SECURITY_REVIEW_CONTEXT` secret in GitHub. The workflow no longer reads it and the PHP interface rejects it if passed directly.
 
-**Preview and review the generated assessment before publication.** A draft PR
-in a public repository is public too. The preview `security-pr` artifact contains
-the generated assessment, so its visibility follows repository/Actions access;
-it is not a confidential-report store. Supply only context whose sanitized
-implications are approved for that audience. Keep `SECURITY_PR_ENABLED` off until
-the context and output have been reviewed. For a continuing human publication
-gate, configure a protected GitHub environment with required reviewers and attach
-it to the publish job; this draft does not provision or enforce such a gate.
+The token action requests Contents: read on `context` only, revokes its token in its post-job cleanup, and checkout does not persist credentials. Private context is moved outside the project workspace, never included in the prepare evidence artifact, and removed with an `always()` cleanup step. Authentication diagnostics run before fetching context. Manifest/file validation failures stop analysis and therefore publication; there is no silent context-free fallback in Actions. Local offline calls without a context directory remain supported for fixture testing.
+
+The loader rejects unsupported fields/versions/roles, wrong project identity, traversal, symlinks, duplicates, invalid UTF-8, missing files and excessive input size. It loads at most ten Markdown inputs, 64 KiB per file and 100,000 bytes total; the combined AI input retains its separate limit. File paths are fixed by the manifest, not advisory input. Trusted default-branch code alone can access the App credential; do not add pull-request triggers or execute context repository code.
+
+The context commit and source commit are retained in a separate internal provenance artifact, with selected paths and manifest review date. Raw context is sent via stdin, excluded from the child environment, and not logged or uploaded. Copilot's temporary workspace has a fresh home, no tools, no automatic repository instructions or built-in MCP servers, and session syncing/telemetry disabled. These controls do not establish zero service retention.
+
+**Human review remains necessary before publication.** Context files are not automatically masked as secrets. Exact-value redaction is only a backstop against disclosure by paraphrase. Draft PRs and preview artifacts follow the consumer repository's visibility; only supply context whose sanitized implications are approved for that audience. Keep scheduled publication disabled until reviewed, or configure a protected publication environment for an ongoing approval gate. No Upsun credentials or environment access are added.
+
+The context repository's README defines its extensibility contract. Adding another project means adding its own manifest and evidence directory and implementing an explicit selector in that project's consumer; this NIDirect loader intentionally does not accept arbitrary project paths.
 
 ## AI disclosure and assessment
 
 The analysis job transmits advisory identifiers, public advisory text and URLs,
 package names and before/after versions for proposed changes, feed counts/relevant
-entries, validation outcomes and optional `SECURITY_REVIEW_CONTEXT` to GitHub
+entries, validation outcomes and selected private repository context to GitHub
 Copilot. It does not automatically send repository source/configuration, command
 logs, credentials, a database dump or the full lockfile. Package changes reveal
 some dependency inventory. Approve that disclosure and any optional context

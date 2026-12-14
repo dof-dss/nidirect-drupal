@@ -482,6 +482,19 @@ $tests['failed Copilot CLI never produces a PR description'] = static function (
     });
 };
 
+function contextFixture(string $directory, string $text): string
+{
+    $root = $directory . '/private';
+    mkdir($root . '/projects/nidirect', 0700, true);
+    file_put_contents($root . '/projects/nidirect/context.md', $text);
+    file_put_contents($root . '/projects/nidirect/manifest.json', json_encode([
+        'schema_version' => 1, 'project_id' => 'nidirect', 'repository' => 'dof-dss/nidirect-drupal',
+        'reviewed_at' => '2026-12-14', 'owner' => null,
+        'inputs' => [['path' => 'projects/nidirect/context.md', 'role' => 'evidence']],
+    ]));
+    return $root;
+}
+
 $tests['private context reaches Copilot without being retained in evidence or echoed into the PR'] = static function (): void {
     temporary(static function (string $directory): void {
         analysisEvidence($directory);
@@ -494,7 +507,8 @@ $tests['private context reaches Copilot without being retained in evidence or ec
         };
         $runner = new SecurityMaintenance(null, null, $client, static function (string $message): void {});
         environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null,
-                     'SECURITY_REVIEW_CONTEXT' => $context], static fn() => $runner->analyse($directory));
+                     'SECURITY_CONTEXT_DIRECTORY' => contextFixture($directory, $context),
+                     'SECURITY_CONTEXT_EXPECTED_REPOSITORY' => 'dof-dss/nidirect-drupal'], static fn() => $runner->analyse($directory));
         same($before, file_get_contents($directory . '/evidence.json'));
         $body = file_get_contents($directory . '/pr-body.md');
         truth(!str_contains($body, 'Internal-host-9e47'));
@@ -522,11 +536,12 @@ $tests['CLI permissions and ephemeral configuration contain private diagnostics'
         };
         $runner = new SecurityMaintenance(null, $commands, null, static function (string $message): void {});
         environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null,
-                     'SECURITY_REVIEW_CONTEXT' => $context],
+                     'SECURITY_CONTEXT_DIRECTORY' => contextFixture($directory, $context),
+                     'SECURITY_CONTEXT_EXPECTED_REPOSITORY' => 'dof-dss/nidirect-drupal'],
             static fn() => rejects(static fn() => $runner->analyse($directory)));
         truth($home !== null);
         truth(!file_exists($home), 'Copilot ephemeral session files must be removed after failure');
-        same(['evidence.json'], array_values(array_diff(scandir($directory), ['.', '..'])));
+        same(['context-provenance.json', 'evidence.json', 'private'], array_values(array_diff(scandir($directory), ['.', '..'])));
         truth(!str_contains(file_get_contents($directory . '/evidence.json'), $context));
     });
 };
@@ -539,10 +554,76 @@ $tests['JSON context values are redacted if echoed into an assessment'] = static
             static fn(string $prompt, array $options): string => 'node-private-4711 and Setting-private-9862',
             static function (string $message): void {});
         environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'COPILOT_MAX_AI_CREDITS' => null,
-                     'SECURITY_REVIEW_CONTEXT' => $context], static fn() => $runner->analyse($directory));
+                     'SECURITY_CONTEXT_DIRECTORY' => contextFixture($directory, $context),
+                     'SECURITY_CONTEXT_EXPECTED_REPOSITORY' => 'dof-dss/nidirect-drupal'], static fn() => $runner->analyse($directory));
         $body = file_get_contents($directory . '/pr-body.md');
         truth(!str_contains($body, 'node-private-4711'));
         truth(!str_contains($body, 'Setting-private-9862'));
+    });
+};
+
+$tests['context manifest rejects cross-project inputs, traversal, duplicate paths and unknown roles'] = static function (): void {
+    temporary(static function (string $directory): void {
+        $root = contextFixture($directory, 'private fixture');
+        $path = $root . '/projects/nidirect/manifest.json';
+        $original = json_decode(file_get_contents($path), true);
+        foreach ([
+            ['path' => '../outside.md', 'role' => 'evidence'],
+            ['path' => 'projects/other/context.md', 'role' => 'evidence'],
+            ['path' => 'projects/nidirect/context.md', 'role' => 'execute'],
+            ['path' => 'AGENTS.md', 'role' => 'instructions'],
+        ] as $input) {
+            $manifest = $original;
+            $manifest['inputs'] = [$input];
+            file_put_contents($path, json_encode($manifest));
+            rejects(static fn() => \Nidirect\Security\PrivateContext::load($root, 'dof-dss/nidirect-drupal'));
+        }
+        $original['inputs'][] = $original['inputs'][0];
+        file_put_contents($path, json_encode($original));
+        rejects(static fn() => \Nidirect\Security\PrivateContext::load($root, 'dof-dss/nidirect-drupal'));
+    });
+};
+
+$tests['context loader rejects wrong identity, symlinks, missing and oversized files'] = static function (): void {
+    temporary(static function (string $directory): void {
+        $root = contextFixture($directory, 'private fixture');
+        rejects(static fn() => \Nidirect\Security\PrivateContext::load($root, 'other/project'));
+        $path = $root . '/projects/nidirect/context.md';
+        unlink($path);
+        rejects(static fn() => \Nidirect\Security\PrivateContext::load($root, 'dof-dss/nidirect-drupal'));
+        file_put_contents($directory . '/outside.md', 'private');
+        symlink($directory . '/outside.md', $path);
+        rejects(static fn() => \Nidirect\Security\PrivateContext::load($root, 'dof-dss/nidirect-drupal'));
+        unlink($path);
+        file_put_contents($path, str_repeat('x', 65537));
+        rejects(static fn() => \Nidirect\Security\PrivateContext::load($root, 'dof-dss/nidirect-drupal'));
+    });
+};
+
+$tests['reviewed guidance is distinct from evidence and all private inputs are redacted'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $root = contextFixture($directory, 'Private-evidence-7324');
+        mkdir($root . '/shared');
+        file_put_contents($root . '/shared/security.md', 'Private-guidance-9274 @never-attach');
+        $path = $root . '/projects/nidirect/manifest.json';
+        $manifest = json_decode(file_get_contents($path), true);
+        array_unshift($manifest['inputs'], ['path' => 'shared/security.md', 'role' => 'instructions']);
+        file_put_contents($path, json_encode($manifest));
+        $runner = new SecurityMaintenance(null, null, static function (string $prompt): string {
+            truth(str_contains($prompt, 'Reviewed supplementary guidance'));
+            truth(str_contains($prompt, 'Private-guidance-9274'));
+            truth(str_contains($prompt, '\\u0040never-attach'));
+            truth(str_contains($prompt, 'Private-evidence-7324'));
+            return 'Private-evidence-7324 and Private-guidance-9274 @never-attach';
+        }, static function (string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN' => 'test-only-token', 'SECURITY_CONTEXT_DIRECTORY' => $root,
+            'SECURITY_CONTEXT_EXPECTED_REPOSITORY' => 'dof-dss/nidirect-drupal'],
+            static fn() => $runner->analyse($directory));
+        $body = file_get_contents($directory . '/pr-body.md');
+        truth(!str_contains($body, 'Private-evidence-7324'));
+        truth(!str_contains($body, 'Private-guidance-9274'));
+        truth(!str_contains(file_get_contents($directory . '/context-provenance.json'), 'Private-evidence-7324'));
     });
 };
 
