@@ -2,7 +2,7 @@ name: Drupal security updates
 
 on:
   schedule:
-    - cron: '23 7 * * *' # 07:23 UTC; schedules can be delayed by GitHub.
+    - cron: '7,22,37,52 * * * *' # Every 15 minutes, offset from the hour; GitHub may delay runs.
   workflow_dispatch:
     inputs:
       test_package_versions:
@@ -26,8 +26,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
+  watch:
     if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'workflow_dispatch' || vars.SECURITY_UPDATES_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      evaluate: ${{ steps.watch.outputs.evaluate }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check Drupal announcements against the last successful evaluation
+        id: watch
+        run: php scripts/security/watch_feed.php --output "$RUNNER_TEMP/security-watch"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WATCH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          WATCH_PR_ENABLED: ${{ vars.SECURITY_PR_ENABLED }}
+          WATCH_MODEL: ${{ vars.COPILOT_SECURITY_MODEL }}
+          WATCH_AI_CREDITS: ${{ vars.COPILOT_MAX_AI_CREDITS }}
+      - name: Preserve candidate checkpoint for successful evaluation
+        if: steps.watch.outputs.evaluate == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-watch-candidate
+          path: ${{ runner.temp }}/security-watch/watch-state.json
+          retention-days: 1
+
+  prepare:
+    needs: watch
+    if: >-
+      needs.watch.outputs.evaluate == 'true' &&
       github.ref_name == github.event.repository.default_branch &&
       (github.event_name == 'workflow_dispatch' || vars.SECURITY_UPDATES_ENABLED == 'true')
     runs-on: ubuntu-24.04
@@ -48,7 +82,9 @@ jobs:
           tools: composer:2.9
           coverage: none
       - name: Check the automation's decision logic
-        run: php scripts/security/test_drupal_security.php
+        run: |
+          php scripts/security/test_drupal_security.php
+          php scripts/security/test_watch_feed.php
       - name: Review feeds and resolve affected dependencies
         id: prepare
         run: php scripts/security/drupal_security.php prepare --output "$RUNNER_TEMP/security"
@@ -201,3 +237,27 @@ jobs:
           draft: always-true
           add-paths: composer.lock
           delete-branch: false
+
+  checkpoint:
+    needs: [watch, prepare, analyse, publish]
+    if: >-
+      always() && !cancelled() &&
+      inputs.test_core_version == '' && inputs.test_package_versions == '' &&
+      needs.watch.outputs.evaluate == 'true' && needs.prepare.result == 'success' &&
+      (needs.analyse.result == 'success' ||
+       (needs.analyse.result == 'skipped' && needs.prepare.outputs.changed != 'true')) &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-watch-candidate
+          path: ${{ runner.temp }}/security-watch
+      - name: Advance last successfully evaluated state
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-watch-state
+          path: ${{ runner.temp }}/security-watch/watch-state.json
+          if-no-files-found: error
+          retention-days: 90

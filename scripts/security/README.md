@@ -1,6 +1,8 @@
-# Daily Drupal security maintenance
+# Drupal security maintenance
 
-This GitHub Actions workflow reads both Drupal security RSS feeds, audits the
+A lightweight GitHub Actions watcher checks the combined Drupal security RSS feed
+every 15 minutes. When evaluation is due, the existing pipeline reads the core
+and contrib security feeds, audits the
 complete Composer lockfile (including development and third-party PHP packages),
 attempts a targeted update, and prepares a GitHub Copilot-assisted draft PR description.
 It complements the existing CircleCI pipeline and never merges or deploys.
@@ -264,3 +266,59 @@ context contents or assembled prompt. These are character counts, not token or b
 measurements. The existing 180,000-character limit remains; no advisory text is silently
 truncated to fit. Metadata-only changes may still include dependency or other package
 metadata changes and require lockfile review; they are not necessarily harmless.
+
+## Lightweight 15-minute watcher
+
+With `SECURITY_UPDATES_ENABLED=true`, the default branch checks the combined
+`https://www.drupal.org/security/all/rss.xml` feed at minutes 7, 22, 37 and 52 of
+each hour (UTC). GitHub scheduling is best effort and may be delayed or dropped;
+this is not a guaranteed 15-minute notification service. Each poll checks out the
+repository, reads its successful checkpoint and downloads one bounded RSS response.
+It uses the runner's preinstalled PHP with cURL, DOM, SimpleXML and Phar; no
+Composer dependencies or PHP/Node installation are needed. It does not fetch
+private context or call Copilot.
+
+Project evaluation runs when:
+
+- There is no retained successful checkpoint (including the first run).
+- An RSS entry is added, removed or revised. Entry order and channel timestamps
+  do not trigger evaluation; entry content changes do.
+- The dependency manifests, security automation files, PR publication setting,
+  model selection or AI-credit setting differ from the successful evaluation.
+- At least 24 hours have elapsed since successful evaluation, to reconcile
+  Composer-only advisories, new fixes and private context updates.
+- A developer starts a manual run, which always bypasses change detection.
+
+The watcher hashes complete feed entries, not just their dates or IDs. It detects
+PSAs but the downstream pipeline still assesses core/contrib dependency updates;
+a PSA-only change does not yet receive a dedicated Copilot briefing. Feed errors
+are failures, never a clean/no-action result. No checkpoint advances on a failure.
+
+A candidate checkpoint is passed between jobs, then saved as the
+`security-watch-state` artifact only after successful preparation and any required
+analysis/publication. A clean preparation with no dependency changes counts as a
+successful evaluation. Simulations never advance this checkpoint. Failed stages
+retry on the next scheduled run rather than losing their announcements. This
+includes analysis and publication failures, so repeated failures can consume
+credits on repeated assessments; disable scheduling while resolving such failures.
+Successful preview-only evaluations also advance state; enabling scheduled PRs
+changes the watched policy and causes another evaluation.
+
+State contains public URL hashes, an input fingerprint and an evaluation timestamp,
+not private context contents. It is retained for 90 days. If organisation retention
+policy is shorter, use an allowed value for `checkpoint`'s `retention-days` setting.
+Deleting or expiring state causes a fresh evaluation. The watcher requires
+`actions: read` to restore it and never writes a Git branch or uses Actions cache
+as authoritative state. Workflow concurrency serialises runs. The existing
+`SECURITY_PR_ENABLED` and manual `publish` controls remain unchanged. No Upsun
+access or credentials are added.
+
+Every-15-minute polling creates roughly 2,880 lightweight watcher jobs per 30 days,
+before preparation/analysis/checkpoint jobs. Applicable Actions compute charges
+still apply even when Copilot is skipped; consider a central estate watcher later.
+There is no GitHub-hosted validation of this change until it is merged and run.
+
+The watcher and its offline regression tests are PHP scripts. Run the checks with
+`php scripts/security/test_watch_feed.php`. The checkpoint JSON format is retained;
+converting the automation files changes the project fingerprint and causes one
+fresh evaluation after rollout.
