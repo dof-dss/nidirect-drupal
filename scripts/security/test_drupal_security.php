@@ -541,7 +541,7 @@ $tests['CLI permissions and ephemeral configuration contain private diagnostics'
             static fn() => rejects(static fn() => $runner->analyse($directory)));
         truth($home !== null);
         truth(!file_exists($home), 'Copilot ephemeral session files must be removed after failure');
-        same(['context-provenance.json', 'evidence.json', 'private'], array_values(array_diff(scandir($directory), ['.', '..'])));
+        same(['ai-input-sizes.json', 'context-provenance.json', 'evidence.json', 'private'], array_values(array_diff(scandir($directory), ['.', '..'])));
         truth(!str_contains(file_get_contents($directory . '/evidence.json'), $context));
     });
 };
@@ -722,6 +722,62 @@ $tests['subprocess input over 128 KiB is streamed without shell or argv expansio
 };
 
 putenv('GITHUB_STEP_SUMMARY');
+
+$tests['AI evidence removes duplicate prose but preserves fallback text and all advisory pages'] = static function () use ($security): void {
+    temporary(static function (string $directory) use ($security): void {
+        analysisEvidence($directory);
+        $evidence = json_decode(file_get_contents($directory . '/evidence.json'), true);
+        $evidence['drupal_advisory_text'] = [['url' => 'https://www.drupal.org/sa-core-2026-019', 'text' => 'Full advisory and mitigation']];
+        $evidence['feed_entries'] = [
+            ['url' => 'https://www.drupal.org/sa-core-2026-019', 'description' => 'Duplicated prose', 'severity' => 'critical', 'affectedVersions' => '<11.4.14'],
+            ['url' => 'https://www.drupal.org/sa-core-2026-018', 'description' => 'Only available prose'],
+        ];
+        $public = $security->analysisEvidence($evidence);
+        truth(!isset($public['feed_entries'][0]['description']));
+        same('critical', $public['feed_entries'][0]['severity']);
+        same('<11.4.14', $public['feed_entries'][0]['affectedVersions']);
+        same('Only available prose', $public['feed_entries'][1]['description']);
+        same($evidence['drupal_advisory_text'], $public['drupal_advisory_text']);
+        same('Duplicated prose', $evidence['feed_entries'][0]['description']);
+    });
+};
+
+$tests['AI compaction retains source and distribution changes and identifies metadata churn'] = static function () use ($security): void {
+    $old = ['meta' => package('1.0.0'), 'source' => package('1.0.0'), 'dist' => package('1.0.0'), 'upgrade' => package('1.0.0')];
+    $new = $old;
+    $new['meta']['description'] = 'New metadata';
+    $new['source']['source']['url'] = 'https://example.org/new-source';
+    $new['dist']['dist'] = ['reference' => 'new-dist'];
+    $new['upgrade']['version'] = '1.0.1';
+    $changes = $security->packageChanges($old, $new);
+    same(4, count($changes));
+    $public = $security->analysisEvidence(['advisories'=>[], 'changes'=>$changes, 'checks'=>[],
+        'remaining_advisories'=>[], 'drupal_advisory_text'=>[], 'feeds'=>[], 'feed_entries'=>[]]);
+    same(['meta'], $public['metadata_only_packages']);
+    same(3, count($public['changes']));
+    $rows = array_map(static fn($row) => array_combine($public['change_fields'], $row), $public['changes']);
+    $rows = array_column($rows, null, 'package');
+    same(true, $rows['dist']['distribution_changed']);
+    same(true, $rows['source']['reference_changed']);
+    same('1.0.1', $rows['upgrade']['after']);
+};
+
+$tests['oversized AI evidence reports numeric sizes and stops before inference'] = static function (): void {
+    temporary(static function (string $directory): void {
+        analysisEvidence($directory);
+        $evidence = json_decode(file_get_contents($directory . '/evidence.json'), true);
+        $evidence['drupal_advisory_text'] = [['url'=>'https://www.drupal.org/sa-core-2026-019', 'text'=>str_repeat('x',180001)]];
+        file_put_contents($directory . '/evidence.json', json_encode($evidence));
+        $runner = new SecurityMaintenance(null, null,
+            static function (): string { throw new RuntimeException('Inference must not run'); }, static function (): void {});
+        environment(['COPILOT_GITHUB_TOKEN'=>'test', 'COPILOT_MAX_AI_CREDITS'=>null],
+            static fn() => rejects(static fn() => $runner->analyse($directory), 'input budget'));
+        $sizes = json_decode(file_get_contents($directory . '/ai-input-sizes.json'), true);
+        truth($sizes['total'] > $sizes['limit']);
+        foreach ($sizes as $size) { truth(is_int($size)); }
+        truth(!is_file($directory . '/pr-body.md'));
+    });
+};
 
 $failures = 0;
 foreach ($tests as $name => $test) {

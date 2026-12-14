@@ -135,6 +135,14 @@ jobs:
           SECURITY_CONTEXT_EXPECTED_REPOSITORY: dof-dss/nidirect-drupal
           SECURITY_CONTEXT_REF: ${{ steps.context-revision.outputs.sha }}
           SECURITY_SOURCE_REF: ${{ needs.prepare.outputs.base }}
+      - name: Preserve AI input size diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-ai-input-sizes
+          path: ${{ runner.temp }}/security/ai-input-sizes.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Preserve internal context provenance without document contents
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

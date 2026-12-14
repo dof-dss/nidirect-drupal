@@ -248,3 +248,19 @@ the proposed dependencies, use `ddev drush deploy -y` with the correct site URI 
 needed. This covers the standard Drush deployment sequence, not custom hosted hooks,
 search reindexing, CDN invalidation or application QA. Do not prescribe those extra
 operations without evidence that the update requires them.
+
+## AI evidence size
+
+The AI view omits RSS description prose only where a full advisory page is already
+included; structured version ranges and severity remain. Full advisory text is
+retained. Dependency rows use a field list plus positional values to avoid repeating
+JSON keys. Metadata-only lockfile changes are listed separately when version, source
+and distribution are unchanged; full records and the full lockfile remain in evidence.
+Older artifacts lacking this classification are retained conservatively.
+
+`security-ai-input-sizes` contains numeric character counts by evidence category and
+private-context/guidance totals, including on input-limit failures. It contains no
+context contents or assembled prompt. These are character counts, not token or billing
+measurements. The existing 180,000-character limit remains; no advisory text is silently
+truncated to fit. Metadata-only changes may still include dependency or other package
+metadata changes and require lockfile review; they are not necessarily harmless.
