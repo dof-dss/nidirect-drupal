@@ -109,21 +109,12 @@ jobs:
           path: ${{ runner.temp }}/security/copilot-diagnostics.json
           if-no-files-found: ignore
           retention-days: 14
-      - name: Create a read-only token for private context
-        id: context-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          client-id: ${{ vars.SECURITY_CONTEXT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.SECURITY_CONTEXT_APP_PRIVATE_KEY }}
-          owner: johangant
-          repositories: context
-          permission-contents: read
       - name: Fetch private context from main
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: johangant/context
           ref: refs/heads/main
-          token: ${{ steps.context-token.outputs.token }}
+          ssh-key: ${{ secrets.SECURITY_CONTEXT_DEPLOY_KEY }}
           path: .security-context
           persist-credentials: false
           # Suppress fetch progress; context files are never printed.
