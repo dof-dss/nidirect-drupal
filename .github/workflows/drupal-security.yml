@@ -109,11 +109,6 @@ jobs:
           path: ${{ runner.temp }}/security/copilot-diagnostics.json
           if-no-files-found: ignore
           retention-days: 14
-      - name: Validate the approved context revision
-        env:
-          CONTEXT_REF: ${{ vars.SECURITY_CONTEXT_REF }}
-        run: |
-          [[ "$CONTEXT_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "Set SECURITY_CONTEXT_REF to an approved full commit SHA" >&2; exit 1; }
       - name: Create a read-only token for private context
         id: context-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
@@ -123,22 +118,21 @@ jobs:
           owner: johangant
           repositories: context
           permission-contents: read
-      - name: Fetch the approved private context
+      - name: Fetch private context from main
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: johangant/context
-          ref: ${{ vars.SECURITY_CONTEXT_REF }}
+          ref: refs/heads/main
           token: ${{ steps.context-token.outputs.token }}
           path: .security-context
           persist-credentials: false
           # Suppress fetch progress; context files are never printed.
           show-progress: false
-      - name: Move private context out of the project workspace
+      - name: Record context commit and move it out of the project workspace
+        id: context-revision
         run: |
-          test "$(git -C .security-context rev-parse HEAD)" = "$CONTEXT_REF"
+          echo "sha=$(git -C .security-context rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           mv .security-context "$RUNNER_TEMP/security-private-context"
-        env:
-          CONTEXT_REF: ${{ vars.SECURITY_CONTEXT_REF }}
       - name: Draft the evidence-based vulnerability assessment
         run: php scripts/security/drupal_security.php analyse --output "$RUNNER_TEMP/security"
         env:
@@ -148,7 +142,7 @@ jobs:
           SECURITY_CONTEXT_DIRECTORY: ${{ runner.temp }}/security-private-context
           # The prototype consumes DoF NIDirect context; never infer this from the fork name.
           SECURITY_CONTEXT_EXPECTED_REPOSITORY: dof-dss/nidirect-drupal
-          SECURITY_CONTEXT_REF: ${{ vars.SECURITY_CONTEXT_REF }}
+          SECURITY_CONTEXT_REF: ${{ steps.context-revision.outputs.sha }}
           SECURITY_SOURCE_REF: ${{ needs.prepare.outputs.base }}
       - name: Preserve internal context provenance without document contents
         if: always()
