@@ -322,3 +322,9 @@ The watcher and its offline regression tests are PHP scripts. Run the checks wit
 `php scripts/security/test_watch_feed.php`. The checkpoint JSON format is retained;
 converting the automation files changes the project fingerprint and causes one
 fresh evaluation after rollout.
+
+## Assessment outcomes
+
+Every completed feed/audit evaluation reaches Copilot with the selected private context, even when no affected locked version is confirmed or remediation is blocked. The briefing records `no_confirmed_updates`, `blocked`, or `update_prepared`. A blocked result is a successful assessment of an unresolved problem, not successful remediation. Read its blocker and retained Composer logs. Source collection failures still fail the job; they cannot establish a clean result. Copilot/context failures prevent a successful evaluation checkpoint.
+
+Core resolution uses temporary constraints on every installed core companion, derived from the baseline core minor line; composer.json stays unchanged. Post-resolution major/prerelease/minor guards remain. Failed resolution, remaining advisories, patches or validation yield a blocked briefing rather than a dependency PR. Only a fully validated `update_prepared` result sets `changed=true` and permits publication. Manual PoC runs should keep publish unchecked. No environment access or deployment is performed.

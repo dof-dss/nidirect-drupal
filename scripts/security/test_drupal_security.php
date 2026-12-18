@@ -252,7 +252,8 @@ $tests['assessment leads the PR and terminal escapes are removed from expandable
         environment(['COPILOT_GITHUB_TOKEN' => 'test-token', 'COPILOT_MAX_AI_CREDITS' => null],
             static fn() => $runner->analyse($directory));
         $body = file_get_contents($directory . '/pr-body.md');
-        truth(str_starts_with($body, '## Overview'));
+        truth(str_starts_with($body, '**Outcome: update_prepared**'));
+        truth(str_contains($body, '## Overview'));
         truth(str_contains($body, 'Update core: Advisory'));
         truth(!str_contains($body, "\x1b"));
         truth(!str_contains($body, "\x07"));
@@ -789,6 +790,50 @@ $tests['oversized AI evidence reports numeric sizes and stops before inference']
         truth($sizes['total'] > $sizes['limit']);
         foreach ($sizes as $size) { truth(is_int($size)); }
         truth(!is_file($directory . '/pr-body.md'));
+    });
+};
+
+$tests['core resolution constraints use the core minor for every companion'] = static function () use ($security): void {
+    $args = $security->coreReleaseConstraints(['drupal/core'=>package('11.4.14'),
+        'drupal/core-dev'=>package('11.5.0-beta1'), 'drupal/core-recommended'=>package('11.4.14')]);
+    same(['--with=drupal/core:~11.4.0', '--with=drupal/core-dev:~11.4.0',
+        '--with=drupal/core-recommended:~11.4.0'], $args);
+};
+
+$tests['no confirmed findings still produce analysis-ready evidence'] = static function (): void {
+    temporary(static function (string $directory): void {
+        fixtureProject($directory);
+        $runner = new SecurityMaintenance(static fn(string $url): string => feed('<p>Project machine name: absent</p>'),
+            static fn(array $args): array => ['code'=>0,'stdout'=>'{"advisories":[]}','stderr'=>''],
+            null, static function (string $message): void {});
+        environment(['GITHUB_OUTPUT'=>$directory.'/outputs'], static fn() => $runner->prepare($directory.'/artifacts'));
+        $e = json_decode(file_get_contents($directory.'/artifacts/evidence.json'),true);
+        same('no_confirmed_updates',$e['outcome']);
+        truth(str_contains(file_get_contents($directory.'/outputs'),"assessment_ready=true\nchanged=false"));
+        truth(!is_file($directory.'/artifacts/composer.lock'));
+        $client = new SecurityMaintenance(null,null,static function(string $prompt): string {
+            truth(str_contains($prompt,'no_confirmed_updates'));
+            return '## Overview\nNo affected versions confirmed.';
+        },static function(string $message): void {});
+        environment(['COPILOT_GITHUB_TOKEN'=>'test-only-token'],static fn() => $client->analyse($directory.'/artifacts'));
+        truth(is_file($directory.'/artifacts/pr-body.md'));
+    });
+};
+
+$tests['failed resolution becomes a blocked briefing with no publishable lockfile'] = static function (): void {
+    temporary(static function (string $directory): void {
+        fixtureProject($directory);
+        $runner = new SecurityMaintenance(static fn(string $url): string => feed('<p>Project machine name: token</p>'
+            .'<div class="field-name-field-affected-versions"><div>Affected versions:</div><div>&lt;1.0.1</div></div>'),
+            static fn(array $args): array => ['code'=>in_array('update',$args,true)?2:0,
+                'stdout'=>'{"advisories":[]}','stderr'=>''],null,static function(string $message): void {});
+        environment(['GITHUB_OUTPUT'=>$directory.'/outputs'],static fn() => $runner->prepare($directory.'/artifacts'));
+        $e=json_decode(file_get_contents($directory.'/artifacts/evidence.json'),true);
+        same('blocked',$e['outcome']);
+        truth(count($e['advisories'])>0);
+        truth(str_contains($e['blocker'],'resolution failed'));
+        truth(str_contains(file_get_contents($directory.'/outputs'),'changed=false'));
+        truth(!is_file($directory.'/artifacts/composer.lock'));
     });
 };
 

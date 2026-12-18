@@ -68,6 +68,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       changed: ${{ steps.prepare.outputs.changed }}
+      assessment_ready: ${{ steps.prepare.outputs.assessment_ready }}
       base: ${{ steps.base.outputs.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -105,7 +106,7 @@ jobs:
 
   analyse:
     needs: prepare
-    if: needs.prepare.outputs.changed == 'true'
+    if: needs.prepare.outputs.assessment_ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -201,6 +202,7 @@ jobs:
   publish:
     needs: [prepare, analyse]
     if: >-
+      needs.prepare.outputs.changed == 'true' &&
       inputs.test_core_version == '' && inputs.test_package_versions == '' &&
       ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
       (github.event_name == 'schedule' && vars.SECURITY_PR_ENABLED == 'true'))
@@ -244,8 +246,7 @@ jobs:
       always() && !cancelled() &&
       inputs.test_core_version == '' && inputs.test_package_versions == '' &&
       needs.watch.outputs.evaluate == 'true' && needs.prepare.result == 'success' &&
-      (needs.analyse.result == 'success' ||
-       (needs.analyse.result == 'skipped' && needs.prepare.outputs.changed != 'true')) &&
+      needs.analyse.result == 'success' &&
       (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
