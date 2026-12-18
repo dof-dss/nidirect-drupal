@@ -77,6 +77,19 @@ function project(string $root): void
 
 $tests = [];
 $now = new DateTimeImmutable(NOW);
+$tests['Drupal subdomains are permitted without accepting lookalike hosts'] = static function (): void {
+    foreach (['https://www.drupal.org/test', 'https://classic.drupal.org/security/all/rss.xml',
+        'https://a.b.drupal.org/test', 'https://CLASSIC.DRUPAL.ORG/test'] as $url) {
+        FeedWatcher::checkUrl($url);
+    }
+    foreach (['https://drupal.org.evil.example/test', 'https://notdrupal.org/test',
+        'https://evil-drupal.org/test', 'http://classic.drupal.org/test',
+        'https://user:pass@classic.drupal.org/test', 'https://classic.drupal.org:444/test',
+        'https://drupal.org/test', 'https://.drupal.org/test'] as $url) {
+        rejects(static fn() => FeedWatcher::checkUrl($url));
+    }
+};
+
 $tests['first run, unchanged state and manual override'] = static function () use ($now): void {
     truth(FeedWatcher::decide([URL => 'hash'], 'project', null, $now)[0]);
     same(false, FeedWatcher::decide([URL => 'hash'], 'project', state(), $now)[0]);

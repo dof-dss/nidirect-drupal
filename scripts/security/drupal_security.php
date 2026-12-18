@@ -72,10 +72,10 @@ final class SecurityMaintenance
     {
         $parts = parse_url($url);
         if ($parts === false || ($parts['scheme'] ?? '') !== 'https'
-            || ($parts['host'] ?? '') !== 'www.drupal.org'
+            || !preg_match('/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+drupal\.org$/iD', $parts['host'] ?? '')
             || !in_array($parts['port'] ?? 443, [443], true)
             || isset($parts['user']) || isset($parts['pass'])) {
-            throw new \InvalidArgumentException('Advisory links must use https://www.drupal.org');
+            throw new \InvalidArgumentException('Advisory links must use HTTPS on a drupal.org subdomain');
         }
     }
 
@@ -692,7 +692,7 @@ final class SecurityMaintenance
                 preg_match_all('/SA-(?:CORE|CONTRIB)-\d{4}-\d+/i', $value, $matches);
                 $ids = [...$ids, ...$matches[0]];
             }
-            if (str_starts_with($record['link'] ?? '', 'https://www.drupal.org/')) {
+            if (preg_match('~^https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+drupal\.org(?::443)?/~iD', $record['link'] ?? '')) {
                 $urls[] = $record['link'];
             }
         }

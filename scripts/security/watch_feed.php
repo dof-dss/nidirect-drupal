@@ -37,7 +37,7 @@ final class FeedWatcher
     public static function checkUrl(string $url): void
     {
         $parts = parse_url($url);
-        if ($parts === false || ($parts['scheme'] ?? '') !== 'https' || ($parts['host'] ?? '') !== 'www.drupal.org'
+        if ($parts === false || ($parts['scheme'] ?? '') !== 'https' || !preg_match('/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+drupal\.org$/iD', $parts['host'] ?? '')
             || isset($parts['user']) || isset($parts['pass']) || !in_array($parts['port'] ?? 443, [443], true)) {
             throw new \RuntimeException('Unexpected Drupal URL');
         }

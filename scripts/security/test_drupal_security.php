@@ -102,6 +102,19 @@ function fixtureProject(string $directory): void
 $security = new SecurityMaintenance();
 $tests = [];
 
+$tests['Drupal subdomains are permitted without accepting lookalike hosts'] = static function () use ($security): void {
+    foreach (['https://www.drupal.org/test', 'https://classic.drupal.org/security/all/rss.xml',
+        'https://a.b.drupal.org/test', 'https://CLASSIC.DRUPAL.ORG/test'] as $url) {
+        $security->checkDrupalUrl($url);
+    }
+    foreach (['https://drupal.org.evil.example/test', 'https://notdrupal.org/test',
+        'https://evil-drupal.org/test', 'http://classic.drupal.org/test',
+        'https://user:pass@classic.drupal.org/test', 'https://classic.drupal.org:444/test',
+        'https://drupal.org/test', 'https://.drupal.org/test'] as $url) {
+        rejects(static fn() => $security->checkDrupalUrl($url));
+    }
+};
+
 $tests['core targets include only present core requirements'] = static function () use ($security): void {
     same(['drupal/core', 'drupal/core-dev', 'drupal/core-recommended'], $security->targetsFor(
         [['package' => 'drupal/core']], ['drupal/core' => []],
