@@ -837,6 +837,14 @@ $tests['failed resolution becomes a blocked briefing with no publishable lockfil
     });
 };
 
+$tests['advisory selection never treats numeric URL prefixes as advisory IDs'] = static function () use ($security): void {
+    truth(!$security->sameAdvisory('https://www.drupal.org/sa-contrib-2026-0ono5m_uqk', 'SA-CONTRIB-2026-0'));
+    truth(!$security->sameAdvisory('SA-CONTRIB-2026-0385', 'SA-CONTRIB-2026-0'));
+    truth(!$security->sameAdvisory('SA-CORE-2026-0201', 'SA-CORE-2026-020'));
+    truth($security->sameAdvisory('SA-CONTRIB-2026-0352', 'SA-CONTRIB-2026-352'));
+    truth($security->sameAdvisory('https://classic.drupal.org/sa-core-2026-020', 'SA-CORE-2026-020'));
+};
+
 $failures = 0;
 foreach ($tests as $name => $test) {
     try {

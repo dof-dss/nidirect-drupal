@@ -262,6 +262,14 @@ final class SecurityMaintenance
         return $records;
     }
 
+    /** Match a complete identifier, allowing Drupal's padded advisory numbers. */
+    public function sameAdvisory(string $text, string $id): bool
+    {
+        preg_match_all('/SA-(?:CORE|CONTRIB)-\d{4}-\d+(?![a-z0-9_-])/i', $text, $matches);
+        $normalise = static fn(string $value): string => preg_replace('/-0+(\d+)$/', '-$1', strtoupper($value));
+        return in_array($normalise($id), array_map($normalise, $matches[0]), true);
+    }
+
     private function advisoryId(string $url): ?string
     {
         return preg_match('/SA-(?:CORE|CONTRIB)-\d{4}-\d+/i', $url, $match) ? strtoupper($match[0]) : null;
@@ -748,8 +756,8 @@ final class SecurityMaintenance
         }
         $urls = $ids = [];
         foreach ($records as $record) {
-            foreach ([$record['link'] ?? '', $this->json($record['sources'] ?? [])] as $value) {
-                preg_match_all('/SA-(?:CORE|CONTRIB)-\d{4}-\d+/i', $value, $matches);
+            foreach ([$record['advisoryId'] ?? '', $record['link'] ?? '', $this->json($record['sources'] ?? [])] as $value) {
+                preg_match_all('/SA-(?:CORE|CONTRIB)-\d{4}-\d+(?![a-z0-9_-])/i', $value, $matches);
                 $ids = [...$ids, ...$matches[0]];
             }
             if (preg_match('~^https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+drupal\.org(?::443)?/~iD', $record['link'] ?? '')) {
@@ -758,7 +766,7 @@ final class SecurityMaintenance
         }
         foreach ($evidence['feed_entries'] as $entry) {
             foreach ($ids as $id) {
-                if (stripos($entry['url'] . $entry['title'], $id) !== false) {
+                if ($this->sameAdvisory($entry['url'] . ' ' . $entry['title'], $id)) {
                     $urls[] = $entry['url'];
                     break;
                 }
